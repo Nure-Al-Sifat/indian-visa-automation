@@ -164,3 +164,71 @@ test("an upload the page never shows is confirmed by reloading, not uploaded twi
     await rmdir(tempDir).catch(() => {});
   }
 });
+
+test("'Sign in failed — Internal Server Error' (seen live at opening) retries Sign In after a short gap", { timeout: 120_000 }, async () => {
+  const browser = await launch();
+  try {
+    const page = await browser.newPage();
+    const signin = `<!doctype html><body>
+      <h2>Sign In</h2>
+      <form onsubmit="return false">
+        <label>Your Contact Number <input name="phone" placeholder="01......"></label>
+        <label>Password <input type="password" name="password"></label>
+        <button type="submit" id="go">Sign In Now</button>
+      </form>
+      <section aria-label="Notifications alt+T"><ol id="toasts"></ol></section>
+      <script>
+        let tries = 0;
+        document.querySelector('#go').addEventListener('click', () => {
+          tries += 1;
+          document.documentElement.dataset.tries = String(tries);
+          if (tries === 1) {
+            setTimeout(() => {
+              document.querySelector('#toasts').innerHTML = '<li data-sonner-toast><div>Sign in failed</div><div>Internal Server Error</div></li>';
+              setTimeout(() => { document.querySelector('#toasts').innerHTML = ''; }, 4000);
+            }, 500);
+            return;
+          }
+          location.href = '/verify-login-phone-otp';
+        });
+      </script></body>`;
+    await page.route("https://ivac.test/**", (route) => {
+      const { pathname } = new URL(route.request().url());
+      return route.fulfill({ status: 200, contentType: "text/html", body: pathname === "/signin" ? signin : '<h2>OTP Verification</h2><input id="otp-0" maxlength="1"><button>Verify OTP</button>' });
+    });
+    await page.goto("https://ivac.test/signin");
+    const prompts = { question: () => new Promise(() => {}) };
+    const started = Date.now();
+    void runGuidedBookingFlow(page, prompts, { contactNumber: "01700000000", password: "test-password" });
+    await page.waitForURL("**/verify-login-phone-otp", { timeout: 60_000 });
+    const elapsed = Date.now() - started;
+    assert.ok(elapsed < 45_000, `retried within ~15-25s, not 90s (took ${Math.round(elapsed / 1000)}s)`);
+  } finally {
+    await browser.close();
+  }
+});
+
+test("'Loading your appointment status…' (seen live, 60s+) is waited out instead of giving up", { timeout: 150_000 }, async () => {
+  const browser = await launch();
+  try {
+    const page = await browser.newPage();
+    const dashboard = `<!doctype html><body><header><button>Logout</button></header><h1>Welcome</h1><button id="take">Take Your Appointment</button>
+      <script>
+        document.querySelector('#take').addEventListener('click', () => {
+          history.pushState({}, '', '/appointment/notice');
+          document.body.innerHTML = '<div><p>Loading your appointment status…</p></div>';
+          // The real portal needed 65s; 75s here proves the 60s limit no longer applies.
+          setTimeout(() => {
+            document.body.innerHTML = '<h1>To book your visa appointment</h1><button id="next">Next Step</button>';
+            document.querySelector('#next').addEventListener('click', () => { document.documentElement.dataset.next = 'yes'; document.body.innerHTML = '<h1>Payment Details</h1><button>Pay Now</button>'; });
+          }, 75000);
+        });
+      </script></body>`;
+    await page.route("https://ivac.test/**", (route) => route.fulfill({ status: 200, contentType: "text/html", body: dashboard }));
+    await page.goto("https://ivac.test/");
+    await runGuidedBookingFlow(page, { question: () => new Promise(() => {}) });
+    assert.equal(await page.evaluate(() => document.documentElement.dataset.next), "yes", "continued to Next Step after the long load");
+  } finally {
+    await browser.close();
+  }
+});

@@ -4,7 +4,7 @@ import { mkdtemp, rmdir, unlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { chromium } from "patchright";
-import { confirmMissionAndCentre, detectPortalPage, dismissPortalNotices, fileMatchesPerson, isSuccessNotice, planApplicantUploads, readPortalNotifications, readUploadedPrimaryName, runGuidedBookingFlow, selectCalendarDateAndContinue } from "../src/booking.js";
+import { confirmMissionAndCentre, detectPortalPage, dismissPortalNotices, fileMatchesPerson, findUrlInObject, handlePaymentPage, isPaymentGatewayUrl, isSuccessNotice, planApplicantUploads, readPortalNotifications, readUploadedPrimaryName, runGuidedBookingFlow, selectCalendarDateAndContinue, sortDocFilePdfs } from "../src/booking.js";
 
 test("continues from an already signed-in dashboard without waiting for login", async () => {
   const browser = await chromium.launch({ channel: "chrome", headless: true });
@@ -1469,3 +1469,81 @@ test("a Continue Booking button that briefly changes is not mistaken for moving 
     await browser.close();
   }
 });
+
+test("sortDocFilePdfs accepts a single PDF without 01 prefix as primary and sorts correctly", () => {
+  const file1 = { name: "BGDKV19BB026MD990927.pdf", isFile: () => true };
+  assert.deepEqual(sortDocFilePdfs([file1]).map((f) => f.name), ["BGDKV19BB026MD990927.pdf"]);
+
+  const standard1 = { name: "01 PRIMARY.pdf", isFile: () => true };
+  const standard2 = { name: "02 SECONDARY.pdf", isFile: () => true };
+  assert.deepEqual(sortDocFilePdfs([standard2, standard1]).map((f) => f.name), ["01 PRIMARY.pdf", "02 SECONDARY.pdf"]);
+
+  const noPrefix1 = { name: "doc_b.pdf", isFile: () => true };
+  const noPrefix2 = { name: "doc_a.pdf", isFile: () => true };
+  assert.deepEqual(sortDocFilePdfs([noPrefix1, noPrefix2]).map((f) => f.name), ["doc_a.pdf", "doc_b.pdf"]);
+});
+
+test("isPaymentGatewayUrl detects payment domains while ignoring ivac portal pages", () => {
+  assert.equal(isPaymentGatewayUrl("https://checkout.dgepay.net/payment/payment-methods?id=123"), true);
+  assert.equal(isPaymentGatewayUrl("https://payment.dgepay.com/pay"), true);
+  assert.equal(isPaymentGatewayUrl("https://checkout.dgepay.net/payment-methods/payment-status"), true);
+  assert.equal(isPaymentGatewayUrl("https://appointment.ivacbd.com/appointment/continue-payment"), false);
+  assert.equal(isPaymentGatewayUrl("https://appointment.ivacbd.com/appointment/confirm-payment"), false);
+  assert.equal(isPaymentGatewayUrl("https://appointment.ivacbd.com/iams/api/v1/payment/123/dg-e_pay/initiate"), false);
+});
+
+test("findUrlInObject recursively extracts http URLs from nested JSON responses", () => {
+  const json1 = { data: { paymentUrl: "https://checkout.dgepay.net/payment/payment-methods?token=abc" } };
+  assert.equal(findUrlInObject(json1), "https://checkout.dgepay.net/payment/payment-methods?token=abc");
+
+  const json2 = { response: { body: { items: ["foo", "https://checkout.dgepay.net/pay"] } } };
+  assert.equal(findUrlInObject(json2), "https://checkout.dgepay.net/pay");
+
+  assert.equal(findUrlInObject({ success: true, message: "no url" }), null);
+});
+
+test("handlePaymentPage selects DGePay, clicks Continue, and intercepts payment link without opening it", async () => {
+  const browser = await chromium.launch({ channel: "chrome", headless: true });
+  try {
+    const page = await browser.newPage();
+    const targetGatewayUrl = "https://checkout.dgepay.net/payment/payment-methods?token=fresh-session-123";
+
+    await page.route("https://ivac.test/**", (route) => {
+      const url = route.request().url();
+      if (url.includes("/dg-e_pay/initiate")) {
+        return route.fulfill({
+          status: 200,
+          contentType: "application/json",
+          body: JSON.stringify({ success: true, data: { paymentUrl: targetGatewayUrl } }),
+        });
+      }
+      return route.fulfill({
+        status: 200,
+        contentType: "text/html",
+        body: `<!doctype html><html><body>
+          <button id="dgepay" type="button">Pay with DGePay</button>
+          <button id="continue" type="button" disabled>Continue Payment</button>
+          <script>
+            document.querySelector('#dgepay').addEventListener('click', () => {
+              document.querySelector('#continue').removeAttribute('disabled');
+            });
+            document.querySelector('#continue').addEventListener('click', async () => {
+              const res = await fetch('/iams/api/v1/payment/123/dg-e_pay/initiate', { method: 'POST' }).then(r => r.json());
+              window.location.href = res.data.paymentUrl;
+            });
+          </script>
+        </body></html>`,
+      });
+    });
+
+    await page.goto("https://ivac.test/appointment/continue-payment");
+    const captured = await handlePaymentPage(page, null, { accountName: "test-user" });
+
+    assert.equal(captured, targetGatewayUrl, "intercepted the exact target payment URL");
+    // Ensure the browser never loaded the payment gateway
+    assert.equal(!page.url().includes("checkout.dgepay.net"), true, "browser did not navigate to payment gateway");
+  } finally {
+    await browser.close();
+  }
+});
+

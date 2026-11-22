@@ -61,18 +61,20 @@ export class CircuitBreaker {
   _counts() {
     this._prune();
     let count429 = 0;
+    let count403 = 0;
     let count5xx = 0;
     let countNet = 0;
     let countSlow = 0;
     let countOk = 0;
     for (const e of this.events) {
       if (e.type === "429") count429 += 1;
+      else if (e.type === "403") count403 += 1;
       else if (e.type === "5xx") count5xx += 1;
       else if (e.type === "net") countNet += 1;
       else if (e.type === "slow") countSlow += 1;
       else if (e.type === "ok") countOk += 1;
     }
-    return { count429, count5xx, countNet, countSlow, countOk };
+    return { count429, count403, count5xx, countNet, countSlow, countOk };
   }
 
   record({ status = 0, failed = false, slow = false, durationMs = 0, account = "", detail = "" } = {}) {
@@ -80,6 +82,8 @@ export class CircuitBreaker {
     let type = "ok";
     if (failed) type = "net";
     else if (status === 429) type = "429";
+    // Seen live: Cloudflare answers every page with 403 while it blocks the connection.
+    else if (status === 403) type = "403";
     else if (status >= 500) type = "5xx";
     else if (slow || durationMs >= 6_000) type = "slow";
     else if (status >= 200 && status < 400) type = "ok";
@@ -129,6 +133,8 @@ export class CircuitBreaker {
     const c = this._counts();
     const severeErrors = c.count5xx + c.countNet;
 
+    // A 403 only slows launches: the portal also answers 403 outside booking
+    // hours (seen live), and pausing then would miss the opening.
     if (c.count429 >= 2 || severeErrors >= 4) {
       this.tripCount += 1;
       const cooldownMs = Math.min(this.maxCooldownMs, this.baseCooldownMs * (2 ** Math.min(2, this.tripCount - 1)));
@@ -143,9 +149,10 @@ export class CircuitBreaker {
         this.evaluate();
       }, cooldownMs + 50);
       if (typeof this.cooldownTimer.unref === "function") this.cooldownTimer.unref();
-    } else if (c.count429 >= 1 || severeErrors >= 2 || c.countSlow >= 3) {
+    } else if (c.count403 >= 1 || c.count429 >= 1 || severeErrors >= 2 || c.countSlow >= 3) {
       this.state = "degraded";
-      if (c.count429 >= 1) this.reason = "Rate limit detected (HTTP 429) — slowing launches (2x stagger)";
+      if (c.count403 >= 1) this.reason = "Portal refused a request (HTTP 403: closed or blocked) — slowing launches (2x stagger)";
+      else if (c.count429 >= 1) this.reason = "Rate limit detected (HTTP 429) — slowing launches (2x stagger)";
       else if (severeErrors >= 2) this.reason = `Portal unstable (${severeErrors} server/network errors) — slowing launches (2x stagger)`;
       else this.reason = `Slow portal responses (${c.countSlow} slow API calls) — slowing launches (2x stagger)`;
     } else {

@@ -237,6 +237,7 @@ function runnerFor(name) {
       question: null,
       logs: [],
       exitCode: null,
+      paymentUrl: null,
     });
   }
   return runners.get(name);
@@ -330,6 +331,10 @@ function handleRunnerMessage(runner, message) {
       runner.needsOtp = true;
       runner.otpStatus = message.rejected ? `rejected: ${message.rejected}` : "waiting";
       runner.state = "needs-otp";
+      break;
+    case "payment-link":
+      runner.paymentUrl = message.paymentUrl;
+      runner.state = "payment";
       break;
     case "otp-received":
       runner.otpStatus = "received; filling it in";
@@ -760,6 +765,7 @@ async function accountView(name, { includeLogs = false } = {}) {
     otpSince: runner.needsOtp ? runner.otpSince || null : null,
     otpStatus: runner.otpStatus,
     question: runner.question,
+    paymentUrl: runner.paymentUrl || null,
     exitCode: runner.exitCode,
     metrics: sessionLogger.getMetrics(name),
     ...(includeLogs ? { logs: runner.logs.slice(-200) } : {}),

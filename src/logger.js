@@ -87,6 +87,26 @@ export const log = {
     console.log(`╚══════════════════════════════════════════════════════════════════╝${colors.reset}\n`);
   },
 
+  paymentLinkReady(url, accountName = "") {
+    const acct = accountName ? `Account: ${accountName}` : "IVAC Booking";
+    console.log(`\n${colors.brightGreen}${colors.bold}╔══════════════════════════════════════════════════════════════════════════════════════════════╗`);
+    console.log(`║                                💳 PAYMENT LINK GENERATED                                     ║`);
+    console.log(`╠══════════════════════════════════════════════════════════════════════════════════════════════╣${colors.reset}`);
+    console.log(`${colors.brightCyan}║  ${acct.padEnd(92)}║`);
+    console.log(`║  Payment Gateway: DigiPay (DGePay)                                                           ║`);
+    console.log(`║  Session Status : FRESH (Zero visits made — 1-time session preserved)                        ║${colors.reset}`);
+    console.log(`${colors.brightGreen}╠══════════════════════════════════════════════════════════════════════════════════════════════╣${colors.reset}`);
+    console.log(`${colors.bold}║  PAYMENT LINK (Copy & Open on your payment device):                                          ║${colors.reset}`);
+    console.log(`${colors.brightYellow}${colors.bold}║  ${url.padEnd(92).slice(0, 92)}║`);
+    if (url.length > 92) {
+      console.log(`║  ${url.slice(92).padEnd(92)}║`);
+    }
+    console.log(`${colors.brightGreen}╠══════════════════════════════════════════════════════════════════════════════════════════════╣${colors.reset}`);
+    console.log(`║  👉 Copy this link and open it in your browser / phone to complete payment.                  ║`);
+    console.log(`║  ⚠  IMPORTANT: Do not open in multiple sessions — this is a single-use payment session!      ║`);
+    console.log(`${colors.brightGreen}${colors.bold}╚══════════════════════════════════════════════════════════════════════════════════════════════╝${colors.reset}\n`);
+  },
+
   divider() {
     console.log(`${colors.gray}──────────────────────────────────────────────────────────────────${colors.reset}`);
   },

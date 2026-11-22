@@ -5,10 +5,12 @@ import { getPortalIssues, getPortalStep } from "./assistant.js";
 import { log } from "./logger.js";
 import { OTP_REJECTED_PATTERN, OTP_SENT_PATTERN, detectServerTrouble, gotoWithRecovery, waitOutServerTrouble } from "./resilience.js";
 import { safeAccountName } from "./accounts.js";
+import { sendToPanel } from "./panel-bridge.js";
 
 const FILE_INPUT_SELECTOR = 'input[type="file"]';
 const PROJECT_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const DOC_FILE_DIR = path.join(PROJECT_ROOT, "doc_file");
+const LOGS_ROOT = path.join(PROJECT_ROOT, "logs");
 const ADD_APPLICANT_LABELS = [
   "Add Applicant",
   "Add Another Applicant",
@@ -385,10 +387,19 @@ async function waitForPortalNoticesClosed(page, timeout = 30_000) {
   return !await hasBlockingPortalNotice(page);
 }
 
+// Seen live (19 Nov 2026, 12:28): after Take Your Appointment the portal shows
+// "Loading your appointment status…" while its status request
+// (file-confirmation_and_slot_status) takes over 60s under load.
+const PORTAL_LOADING_PATTERN = /loading your appointment status|^\s*loading\s*(?:\.\.\.|…)?\s*$/i;
+const PORTAL_LOADING_MAX_MS = 5 * 60_000;
+const PORTAL_LOADING_RELOAD_AFTER_MS = 2 * 60_000;
+
 async function waitForPortalStep(page, label, candidates, timeout = 60_000) {
   let lastHeartbeat = 0;
   let lastTroubleCheck = Date.now();
   let deadline = Date.now() + timeout;
+  let loadingSince = 0;
+  let reloadedWhileLoading = false;
   while (!page.isClosed() && Date.now() < deadline) {
     if (!await waitForPortalNoticesClosed(page, 2_000)) {
       return false;
@@ -399,6 +410,25 @@ async function waitForPortalStep(page, label, candidates, timeout = 60_000) {
     }
 
     const now = Date.now();
+    // The portal is still loading: keep waiting (up to 5 min), reloading once
+    // after 2 min, instead of giving up after the normal time.
+    const visibleText = await readPageTextWithoutBanner(page);
+    if (PORTAL_LOADING_PATTERN.test(visibleText.replace(/\b\S+ • OTP goes to \S+/, "").replace(/^\[[^\]]*\]\s*Indian Visa Application Center/, "").trim()) || /loading your appointment status/i.test(visibleText)) {
+      if (!loadingSince) {
+        loadingSince = now;
+        log.waiting(`The portal is still loading ("${visibleText.match(/loading[^.…]*[.…]*/i)?.[0] || "Loading"}") while waiting for ${label}; the server is slow, so the helper keeps waiting.`);
+      }
+      if (!reloadedWhileLoading && now - loadingSince >= PORTAL_LOADING_RELOAD_AFTER_MS) {
+        reloadedWhileLoading = true;
+        log.warn(`Still loading after ${Math.round((now - loadingSince) / 1000)}s; reloading the page once.`);
+        await page.reload({ waitUntil: "domcontentloaded", timeout: 60_000 }).catch(() => {});
+      }
+      if (now - loadingSince < PORTAL_LOADING_MAX_MS) {
+        deadline = Math.max(deadline, now + 15_000);
+      }
+    } else {
+      loadingSince = 0;
+    }
     // Under heavy load the portal may show an error or blank page instead of
     // the next step. Recover it, then give the step its full time again.
     if (now - lastTroubleCheck >= 8_000) {
@@ -510,13 +540,13 @@ async function waitForBookingStart(page) {
 
 // When the portal jumps straight to a later booking step (Mission, waiting
 // room, date picker, declaration, payment), continue from that step.
-async function continueIfLaterStep(page, prompts) {
+async function continueIfLaterStep(page, prompts, flowOptions = {}) {
   const current = await detectPortalPage(page);
   if (!RESUMABLE_PAGES.has(current.key)) {
     return false;
   }
   log.step("Current Page", `${current.label}: the portal resumed the saved booking here`);
-  await continueBookingFrom(page, prompts, current.key);
+  await continueBookingFrom(page, prompts, current.key, flowOptions);
   return true;
 }
 
@@ -529,6 +559,7 @@ async function isWebfileStepReady(page) {
     { locator: page.getByText(/upload primary applicant(?:'s|’s) webfile/i) },
     { locator: page.getByRole("button", { name: /save\s*&\s*continue|save\s+and\s+continue/i }) },
     { locator: page.getByRole("heading", { name: /please confirm your details/i }) },
+    { locator: page.getByRole("button", { name: /confirm all information is correct/i }) },
   ], 100);
 }
 
@@ -557,8 +588,10 @@ async function isPaymentStepReady(page) {
     return false;
   }
   return waitForAnyState([
-    { locator: page.getByRole("button", { name: /pay now/i }) },
+    { locator: page.getByRole("button", { name: /pay now|continue payment|pay with dgepay/i }) },
+    { locator: page.locator('button, [role="button"]').filter({ hasText: /continue payment|pay with dgepay/i }) },
     { locator: page.getByRole("heading", { name: /payment details|payment gateway/i }) },
+    { locator: page.getByText(/total amount/i) },
   ], 100);
 }
 
@@ -723,11 +756,23 @@ async function getPdfPath(prompts, applicantLabel) {
   }
 }
 
-function sortDocFilePdfs(entries) {
+export function sortDocFilePdfs(entries) {
   const pdfEntries = entries.filter((entry) => entry.isFile() && path.extname(entry.name).toLowerCase() === ".pdf");
-  const primary = pdfEntries.find((entry) => /^01(?:$|[\s._-])/i.test(entry.name));
-  if (!primary) {
+  if (pdfEntries.length === 0) {
     return [];
+  }
+  // Single PDF in the folder is always the Primary Applicant regardless of prefix
+  if (pdfEntries.length === 1) {
+    return [pdfEntries[0]];
+  }
+
+  // If multiple PDFs, prioritize one explicitly starting with 01 or 1
+  let primary = pdfEntries.find((entry) => /^(?:0?1)(?:$|[\s._-])/i.test(entry.name));
+  if (!primary) {
+    // If none starts with 01, default to the first in alphanumeric order
+    primary = [...pdfEntries].sort((left, right) =>
+      left.name.localeCompare(right.name, undefined, { numeric: true, sensitivity: "base" })
+    )[0];
   }
 
   const numberPrefix = (name) => {
@@ -2037,25 +2082,52 @@ async function findConfirmModalSaveButton(page) {
 }
 
 let lastUploadIssueKeys = [];
+let lastUploadIssueText = "";
+// Seen live (19 Nov 2026, 12:32): upload_file-v2 failed within ms and the portal
+// showed "Internal Server Error. Try again". Nothing was stored, so retrying is safe.
+const UPLOAD_SERVER_ERROR_PATTERN = /internal server error|server error|try again|bad gateway|service unavailable|gateway time-?out|failed to fetch|network error|request failed/i;
 
 // Reloads the upload page and reads "Total number of applicants" as the
 // server reports it. Returns the count, or null when it cannot be read.
-async function recheckApplicantCountAfterReload(page, applicantLabel) {
-  log.warn(`${applicantLabel}: the page did not show the upload. Reloading to check what the portal actually has.`);
-  await page.reload({ waitUntil: "domcontentloaded", timeout: 60_000 }).catch(() => {});
-  await waitOutServerTrouble(page, { reason: "checking the uploaded Webfiles" });
-  await dismissPortalNotices(page).catch(() => {});
-  const deadline = Date.now() + 20_000;
-  while (!page.isClosed() && Date.now() < deadline) {
-    const text = await page.locator("body").innerText({ timeout: 2_000 }).catch(() => "");
-    const count = getApplicantCount(text);
-    if (count !== null) {
-      log.info(`After the reload the portal shows ${count} applicant(s).`);
-      return count;
+// Reads the portal's own applicant count when the page did not show an
+// upload. Seen live (19 Nov 2026): reloading /appointment/file-upload sends the
+// portal back to /appointment/notice ("Confirm to continue" needed again), so a
+// reload lost the page and successful uploads (HTTP 200 / 409 "File already
+// exists") were reported as failed. So: no reload. First wait longer on the
+// same page (uploads took up to 55s); only if the portal itself has left the
+// upload page, go back through Next Step -> Confirm and read the count there.
+async function recheckApplicantCountAfterReload(page, applicantLabel, expectedCount = 1) {
+  log.warn(`${applicantLabel}: the page has not shown the upload yet; waiting longer (no reload: this portal loses the upload page on reload).`);
+  const readCount = async () => getApplicantCount(await page.locator("body").innerText({ timeout: 2_000 }).catch(() => ""));
+  const waitDeadline = Date.now() + 3 * 60_000;
+  let last = null;
+  while (!page.isClosed() && Date.now() < waitDeadline) {
+    last = await readCount();
+    if (last !== null && last >= expectedCount) {
+      log.info(`The portal now shows ${last} applicant(s).`);
+      return last;
     }
-    await page.waitForTimeout(500).catch(() => {});
+    const onUploadPage = (await detectPortalPage(page)).key === "webfile";
+    if (!onUploadPage && /\/appointment\/notice/.test(page.url())) break;
+    await page.waitForTimeout(1_000).catch(() => {});
   }
-  return null;
+  if (/\/appointment\/notice/.test(page.url())) {
+    log.warn("The portal went back to the booking guide; doing Next Step -> Confirm to read the applicant count.");
+    await dismissPortalNotices(page).catch(() => {});
+    if (await clickNextStepIfPresent(page)) {
+      const deadline = Date.now() + 30_000;
+      while (!page.isClosed() && Date.now() < deadline) {
+        last = await readCount();
+        if (last !== null) {
+          log.info(`After Next Step -> Confirm the portal shows ${last} applicant(s).`);
+          return last;
+        }
+        await page.waitForTimeout(500).catch(() => {});
+      }
+    }
+  }
+  if (last !== null) log.info(`The portal shows ${last} applicant(s).`);
+  return last;
 }
 
 // Reads the Primary Applicant the portal already holds, e.g. "SUMALA MONDAL"
@@ -2094,6 +2166,7 @@ export function planApplicantUploads(applicants, pageText) {
 
 async function uploadApplicantPdfs(page, prompts, applicants, { autoConfirmApplicants = false } = {}) {
   lastUploadIssueKeys = [];
+  lastUploadIssueText = "";
   const usedInputs = new Set();
   const currentPageText = await page.locator("body").innerText({ timeout: 2_000 }).catch(() => "");
   const alreadyUploaded = getApplicantCount(currentPageText) ?? 0;
@@ -2156,24 +2229,43 @@ async function uploadApplicantPdfs(page, prompts, applicants, { autoConfirmAppli
     if (FILE_ALREADY_EXISTS_PATTERN.test(report.pageText)) {
       // The server may already have this very file (an earlier attempt that
       // the page never showed). Ask the server before giving up on it.
-      const serverCount = await recheckApplicantCountAfterReload(page, applicant.label);
+      const serverCount = await recheckApplicantCountAfterReload(page, applicant.label, applicantNumber);
       if (serverCount !== null && serverCount >= applicantNumber) {
         log.success(`Applicant ${applicantNumber} (${applicant.label}) is already on the portal. Count: ${serverCount}.`);
+        continue;
+      }
+      // Seen live: 409 "File already exists" for a file this run had just
+      // sent (stored, but not shown). When the count cannot be read, count it
+      // as uploaded; the final count check before Confirm still catches a
+      // mismatch. For the first file it can mean an earlier attempt's
+      // Webfiles, which is handled by resuming the saved booking.
+      if (serverCount === null && index > 0) {
+        log.success(`Applicant ${applicantNumber} (${applicant.label}): the portal says this file already exists, so it is on the server; continuing.`);
         continue;
       }
       return FILE_ALREADY_UPLOADED;
     }
     if (report.issues.length > 0) {
       lastUploadIssueKeys = report.issues.map(({ key }) => key);
+      lastUploadIssueText = report.issues.map(({ label }) => label).join(" | ") + " " + (report.pageText || "").slice(0, 2000);
       log.warn(`Resolve the portal message for ${applicant.label} before continuing.`);
       return false;
     }
 
     let acceptedCount = await waitForApplicantCount(page, applicantNumber);
     if (acceptedCount === FILE_ALREADY_UPLOADED) {
-      const serverCount = await recheckApplicantCountAfterReload(page, applicant.label);
+      const serverCount = await recheckApplicantCountAfterReload(page, applicant.label, applicantNumber);
       if (serverCount !== null && serverCount >= applicantNumber) {
         log.success(`Applicant ${applicantNumber} (${applicant.label}) is already on the portal. Count: ${serverCount}.`);
+        continue;
+      }
+      // Seen live: 409 "File already exists" for a file this run had just
+      // sent (stored, but not shown). When the count cannot be read, count it
+      // as uploaded; the final count check before Confirm still catches a
+      // mismatch. For the first file it can mean an earlier attempt's
+      // Webfiles, which is handled by resuming the saved booking.
+      if (serverCount === null && index > 0) {
+        log.success(`Applicant ${applicantNumber} (${applicant.label}): the portal says this file already exists, so it is on the server; continuing.`);
         continue;
       }
       return FILE_ALREADY_UPLOADED;
@@ -2181,6 +2273,7 @@ async function uploadApplicantPdfs(page, prompts, applicants, { autoConfirmAppli
     report = await reportVisibleIssues(page);
     if (report.issues.length > 0) {
       lastUploadIssueKeys = report.issues.map(({ key }) => key);
+      lastUploadIssueText = report.issues.map(({ label }) => label).join(" | ") + " " + (report.pageText || "").slice(0, 2000);
       log.warn(`Resolve the portal message for ${applicant.label} before continuing.`);
       return false;
     }
@@ -2188,7 +2281,7 @@ async function uploadApplicantPdfs(page, prompts, applicants, { autoConfirmAppli
     // Reload and read the server's count before deciding it failed, so the
     // same file is never uploaded twice.
     if (acceptedCount === null || acceptedCount < applicantNumber) {
-      const serverCount = await recheckApplicantCountAfterReload(page, applicant.label);
+      const serverCount = await recheckApplicantCountAfterReload(page, applicant.label, applicantNumber);
       if (serverCount !== null && serverCount >= applicantNumber) {
         acceptedCount = serverCount;
       } else {
@@ -2233,7 +2326,19 @@ async function uploadApplicantPdfs(page, prompts, applicants, { autoConfirmAppli
       "applicant confirmation",
       15_000,
     );
-    if (!confirmButton.found) {
+    let confirmBtnLocator = confirmButton.found ? confirmButton.locator : null;
+    if (!confirmBtnLocator) {
+      const fallback = page.getByRole("button", { name: /confirm all information is correct/i });
+      if (await fallback.count().catch(() => 0) > 0 && await fallback.first().isVisible().catch(() => false)) {
+        confirmBtnLocator = fallback.first();
+      } else {
+        const textFallback = page.locator('button, [role="button"]').filter({ hasText: /confirm all information is correct/i });
+        if (await textFallback.count().catch(() => 0) > 0 && await textFallback.first().isVisible().catch(() => false)) {
+          confirmBtnLocator = textFallback.first();
+        }
+      }
+    }
+    if (!confirmBtnLocator) {
       // Re-check if Save & Continue appeared while waiting
       saveAndContinueBtn = await findConfirmModalSaveButton(page);
       if (!saveAndContinueBtn) {
@@ -2249,7 +2354,7 @@ async function uploadApplicantPdfs(page, prompts, applicants, { autoConfirmAppli
         return false;
       }
       log.step("Confirm Applicants", "Confirming all applicant information with portal...");
-      if (!await clickPortalControl(page, confirmButton.locator, { timeout: 5_000 })) return false;
+      if (!await clickPortalControl(page, confirmBtnLocator, { timeout: 5_000 })) return false;
     }
   }
 
@@ -2310,6 +2415,41 @@ async function uploadApplicantPdfs(page, prompts, applicants, { autoConfirmAppli
   return true;
 }
 
+// Seen live (19 Nov 2026): after Next Step the booking guide opens a dialog
+// "Confirm to continue — Please confirm to proceed to uploading your web
+// files." with a Confirm button (disabled with a spinner while the portal
+// works). Without Confirm, the portal still opened the upload page, but every
+// upload then failed at once with "Internal Server Error. Try again".
+const CONTINUE_DIALOG_PATTERN = /confirm to continue|confirm to proceed to uploading/i;
+
+export async function confirmContinueDialogIfShown(page, { appearTimeout = 20_000, enableTimeout = 90_000 } = {}) {
+  const dialog = page.locator('[role="dialog"]').filter({ hasText: CONTINUE_DIALOG_PATTERN }).first();
+  const appearDeadline = Date.now() + appearTimeout;
+  while (!page.isClosed() && Date.now() < appearDeadline && !await dialog.isVisible().catch(() => false)) {
+    if (await page.locator(FILE_INPUT_SELECTOR).first().count().catch(() => 0)) return "none";
+    await page.waitForTimeout(250).catch(() => {});
+  }
+  if (!await dialog.isVisible().catch(() => false)) return "none";
+  const confirm = dialog.locator('button, [role="button"]').filter({ hasText: /^\s*confirm\s*$/i }).first();
+  const enableDeadline = Date.now() + enableTimeout;
+  let announced = false;
+  while (!page.isClosed() && Date.now() < enableDeadline) {
+    if (!await dialog.isVisible().catch(() => false)) return "closed";
+    if (await confirm.isVisible().catch(() => false) && await confirm.isEnabled().catch(() => false)) {
+      log.step("Booking Guide", "Clicking Confirm in \"Confirm to continue\"");
+      await clickPortalControl(page, confirm, { timeout: 5_000 });
+      return "clicked";
+    }
+    if (!announced) {
+      announced = true;
+      log.waiting("\"Confirm to continue\" is open; waiting for its Confirm button to become active (the portal is slow).");
+    }
+    await page.waitForTimeout(300).catch(() => {});
+  }
+  log.warn("\"Confirm to continue\" stayed busy; click Confirm in the browser.");
+  return "stuck";
+}
+
 async function clickNextStepIfPresent(page) {
   if (await isWebfileStepReady(page)) {
     return true;
@@ -2324,10 +2464,14 @@ async function clickNextStepIfPresent(page) {
     return false;
   }
   if (!await clickPortalControl(page, nextStep.locator, { timeout: 5_000 })) return false;
+  await confirmContinueDialogIfShown(page);
+  // Seen live: after Confirm, check-appointment took up to 78s before the
+  // upload page opened, so this waits up to 3 minutes.
   const uploadStepReady = await waitForPortalStep(page, "Webfile upload", [
     { locator: page.locator(FILE_INPUT_SELECTOR).first(), state: "attached" },
     { locator: page.getByText(/upload primary applicant(?:'s|’s) webfile/i) },
-  ]);
+    { locator: page.getByText(/upload other applicant(?:'s|’s) webfile/i) },
+  ], 3 * 60_000);
   if (!uploadStepReady) {
     console.log("Next Step was clicked, but the Webfile upload step did not appear. Guided booking stopped for review.");
     return false;
@@ -2762,6 +2906,8 @@ async function pollOtpOrAuth(page, promptMessage, isPromptDone, timeout) {
 const OTP_PAGE_PATH = "/verify-login-phone-otp";
 const SIGN_IN_SILENCE_BEFORE_RECLICK_MS = 90_000;
 const MAX_SIGN_IN_RECLICKS = 2;
+const SIGN_IN_FAILED_PATTERN = /sign\s*in failed|internal server error|server error|bad gateway|service unavailable|failed to fetch|network error|request failed/i;
+const MAX_FAILED_SIGN_IN_RETRIES = 8;
 const OTP_SENT_BUT_STUCK_MS = 20_000;
 
 async function waitForAuthenticationOutcome(page, afterOtp = false, timeout = 10 * 60_000) {
@@ -2774,6 +2920,9 @@ async function waitForAuthenticationOutcome(page, afterOtp = false, timeout = 10
   let triedOtpPageDirectly = false;
   let reclicks = 0;
   let lastTroubleCheck = 0;
+  let signInFailedAt = 0;
+  let retryAfterMs = 0;
+  let failedRetries = 0;
   while (!page.isClosed() && Date.now() < deadline) {
     if (!await waitForPortalNoticesClosed(page, 2_000)) {
       return "closed";
@@ -2806,6 +2955,32 @@ async function waitForAuthenticationOutcome(page, afterOtp = false, timeout = 10
         return "otp";
       }
       log.warn("The OTP page did not open directly. Enter the OTP if an input appears, or click Sign In Now again in the browser.");
+    }
+
+    // Seen live (19 Nov 2026, as booking opened): sign-in_v2 fails after 5-11s
+    // and the portal shows "Sign in failed — Internal Server Error". Nothing
+    // was sent, so Sign In Now is clicked again after 15-25s (a random gap so
+    // several accounts do not retry together), once Cloudflare allows it.
+    if (!afterOtp && !otpSentAt) {
+      const failure = notices.find((text) => SIGN_IN_FAILED_PATTERN.test(text));
+      if (failure && !signInFailedAt) {
+        signInFailedAt = now;
+        retryAfterMs = 15_000 + Math.floor(Math.random() * 10_000);
+        log.warn(`Portal: "${failure}". The server is overloaded; trying Sign In again in ${Math.round(retryAfterMs / 1000)}s (${failedRetries + 1} of ${MAX_FAILED_SIGN_IN_RETRIES}).`);
+      }
+      if (signInFailedAt && now - signInFailedAt >= retryAfterMs && failedRetries < MAX_FAILED_SIGN_IN_RETRIES) {
+        const signInButton = page.locator('button, [role="button"], input[type="submit"]').filter({ hasText: /sign\s*in\s*now/i }).first();
+        if (await signInButton.isVisible().catch(() => false) && await signInButton.isEnabled().catch(() => false)) {
+          failedRetries += 1;
+          signInFailedAt = 0;
+          log.step("Sign In", `Clicking Sign In Now again after a server error (${failedRetries} of ${MAX_FAILED_SIGN_IN_RETRIES})`);
+          await clickPortalControl(page, signInButton, { timeout: 5_000 });
+          lastActivity = Date.now();
+          await page.waitForTimeout(1_000).catch(() => {});
+          continue;
+        }
+        await scrollCaptchaIntoView(page).catch(() => {});
+      }
     }
 
     // An overloaded or rate-limited portal: wait it out instead of clicking.
@@ -2901,6 +3076,8 @@ async function waitForNextOrWebfile(page, label) {
 
 const PORTAL_PAGES = {
   closed: "Browser closed",
+  blocked: "Blocked by Cloudflare (403)",
+  "portal-closed": "Portal not open yet (booking hours)",
   confirmed: "Booking confirmation",
   payment: "Payment",
   declaration: "Declaration / consent",
@@ -2941,6 +3118,17 @@ export async function detectPortalPage(page) {
   const visible = async (locator) => locator.first().isVisible().catch(() => false);
   const attached = async (locator) => await locator.count().catch(() => 0) > 0;
   const text = await readPageTextWithoutBanner(page);
+  // Seen live: Cloudflare's "Attention Required! | Cloudflare" page with
+  // "Sorry, you have been blocked" (HTTP 403).
+  const title = await page.title().catch(() => "");
+  if (/attention required!?\s*\|?\s*cloudflare/i.test(title) || /sorry, you have been blocked|you are unable to access ivacbd/i.test(text)) {
+    return result("blocked");
+  }
+  // Seen live: outside booking hours a short 403 page that only says
+  // "Appointment booking shall remain open from 12:00 Noon ...".
+  if (text.length < 700 && /appointment booking shall remain open from/i.test(text) && !/take your appointment|sign in/i.test(text)) {
+    return result("portal-closed");
+  }
 
   if (/(?:appointment|booking) (?:is )?confirmed|successfully booked|download (?:the )?invoice/i.test(text)) {
     return result("confirmed");
@@ -2998,7 +3186,7 @@ export async function runGuidedBookingFlow(page, prompts, credentials = null, fl
   log.step("Current Page", startPage.label);
   if (RESUMABLE_PAGES.has(startPage.key)) {
     log.info("The portal is already past the Webfile step; continuing the booking from this page.");
-    return continueBookingFrom(page, prompts, startPage.key);
+    return continueBookingFrom(page, prompts, startPage.key, flowOptions);
   }
 
   let current = await reportVisibleIssues(page);
@@ -3034,7 +3222,7 @@ export async function runGuidedBookingFlow(page, prompts, credentials = null, fl
           log.warn("The browser closed before the sign-in or booking page appeared.");
           return;
         }
-        if (await continueIfLaterStep(page, prompts)) {
+        if (await continueIfLaterStep(page, prompts, flowOptions)) {
           return;
         }
       }
@@ -3118,7 +3306,7 @@ export async function runGuidedBookingFlow(page, prompts, credentials = null, fl
       }
     }
   }
-  if (await continueIfLaterStep(page, prompts)) {
+  if (await continueIfLaterStep(page, prompts, flowOptions)) {
     return;
   }
 
@@ -3167,16 +3355,32 @@ export async function runGuidedBookingFlow(page, prompts, credentials = null, fl
   }
   current = await reportVisibleIssues(page);
 
-  const applicants = await getApplicantPdfs(prompts, flowOptions);
+  let applicants = await getApplicantPdfs(prompts, flowOptions);
   if (!applicants) {
-    return;
+    const pageText = await page.locator("body").innerText({ timeout: 2_000 }).catch(() => "");
+    const existingCount = getApplicantCount(pageText) ?? 0;
+    const confirmBtn = page.getByRole("button", { name: /confirm all information is correct/i });
+    if (existingCount > 0 && await confirmBtn.isVisible().catch(() => false)) {
+      log.info(`Portal already shows ${existingCount} applicant(s) uploaded. Continuing to confirm.`);
+      applicants = Array.from({ length: existingCount }, (_, i) => ({
+        path: null,
+        size: 0,
+        label: i === 0 ? "Primary Applicant" : `Secondary Applicant ${i + 1}`,
+        existing: true,
+      }));
+    } else {
+      return;
+    }
   }
   // Retry: a failed upload is tried again (the portal's own applicant count
   // tells which files are already in), except when the portal says the
   // Webfile does not match the account; the same file would fail again.
   const MAX_UPLOAD_ATTEMPTS = 3;
+  const MAX_SERVER_ERROR_ATTEMPTS = 20;
   let uploadResult = false;
-  for (let attempt = 1; attempt <= MAX_UPLOAD_ATTEMPTS; attempt += 1) {
+  let attemptLimit = MAX_UPLOAD_ATTEMPTS;
+  let redidConfirm = false;
+  for (let attempt = 1; attempt <= attemptLimit; attempt += 1) {
     const pageText = await page.locator("body").innerText({ timeout: 3_000 }).catch(() => "");
     const plan = planApplicantUploads(applicants, pageText);
     if (plan.primaryOnPortal) {
@@ -3194,23 +3398,46 @@ export async function runGuidedBookingFlow(page, prompts, credentials = null, fl
       log.warn("The portal says this Webfile does not match the account's details. Upload the account holder's Webfile as Primary (or fix doc_file), then press b.");
       break;
     }
-    if (attempt < MAX_UPLOAD_ATTEMPTS && (await detectPortalPage(page)).key === "webfile") {
-      log.warn(`Upload attempt ${attempt} did not finish; trying again (${attempt + 1} of ${MAX_UPLOAD_ATTEMPTS}).`);
+    const serverError = UPLOAD_SERVER_ERROR_PATTERN.test(lastUploadIssueText);
+    if (serverError) attemptLimit = MAX_SERVER_ERROR_ATTEMPTS;
+    // Seen live: uploads were refused because "Confirm to continue" had been
+    // skipped. After two refusals, go back to the booking guide once and do
+    // Next Step -> Confirm properly, then upload again.
+    if (serverError && attempt >= 2 && !redidConfirm) {
+      redidConfirm = true;
+      log.warn("Uploads keep being refused. Going back to the booking guide to do Next Step -> \"Confirm to continue\" again, then uploading.");
+      let origin = "https://appointment.ivacbd.com";
+      try { origin = new URL(page.url()).origin; } catch {}
+      await gotoWithRecovery(page, `${origin}/appointment/notice`, { attempts: 3 });
       await dismissPortalNotices(page).catch(() => {});
-      await page.waitForTimeout(3_000).catch(() => {});
+      if (await clickNextStepIfPresent(page)) {
+        log.success("Back on the upload page after Confirm; uploading again.");
+        continue;
+      }
+      log.warn("Could not redo Next Step -> Confirm; continuing with retries on the current page.");
+    }
+    if (attempt < attemptLimit && (await detectPortalPage(page)).key === "webfile") {
+      // Server errors: wait 5, 10, 20, 40, then 60s (+ a random 0-5s so the
+      // accounts do not retry together); other failures: 3s.
+      const waitMs = serverError ? Math.min(60_000, 5_000 * 2 ** Math.min(attempt - 1, 4)) + Math.floor(Math.random() * 5_000) : 3_000;
+      log.warn(serverError
+        ? `The portal could not take the upload (server error). Trying again in ${Math.round(waitMs / 1000)}s (${attempt + 1} of ${attemptLimit}); nothing was saved, so it is safe to retry.`
+        : `Upload attempt ${attempt} did not finish; trying again (${attempt + 1} of ${attemptLimit}).`);
+      await dismissPortalNotices(page).catch(() => {});
+      await page.waitForTimeout(waitMs).catch(() => {});
     } else {
       break;
     }
   }
   if (uploadResult === FILE_ALREADY_UPLOADED) {
-    return resumeSavedBooking(page, prompts);
+    return resumeSavedBooking(page, prompts, flowOptions);
   }
   if (!uploadResult) {
     log.warn("Applicant Webfile upload/confirmation did not complete. Guided booking stopped.");
     return;
   }
 
-  return continueBookingFrom(page, prompts, "mission");
+  return continueBookingFrom(page, prompts, "mission", flowOptions);
 }
 
 // Pages after the Webfile step. When the portal opens on one of these directly
@@ -3229,7 +3456,7 @@ export function isAutoResumePage(key) {
 // portal lets us stay on.
 const SAVED_BOOKING_PATHS = ["/appointment/time-slot", "/appointment/mission"];
 
-export async function resumeSavedBooking(page, prompts) {
+export async function resumeSavedBooking(page, prompts, flowOptions = {}) {
   log.warn("The portal already has these Webfiles from an earlier attempt, so they cannot be uploaded again.");
   let origin = "https://appointment.ivacbd.com";
   try {
@@ -3243,21 +3470,201 @@ export async function resumeSavedBooking(page, prompts) {
     const current = await detectPortalPage(page);
     log.step("Current Page", current.label);
     if (RESUMABLE_PAGES.has(current.key)) {
-      return continueBookingFrom(page, prompts, current.key);
+      return continueBookingFrom(page, prompts, current.key, flowOptions);
     }
   }
   log.warn("The portal did not open a later booking step. Its saved Webfiles may need the portal's own reset (for example after a session expiry); check the browser.");
   return undefined;
 }
 
-async function continueBookingFrom(page, prompts, stage) {
+export function isPaymentGatewayUrl(target) {
+  if (!target) return false;
+  const url = typeof target === "string" ? target : target.href || String(target);
+  if (!url) return false;
+  // DGePay checkout domains & endpoints
+  if (/dgepay\.(?:net|com)/i.test(url)) return true;
+  // Common Bangladeshi payment gateways
+  if (/sslcommerz|bka\.sh|bkash|nagad|amarpay|portwallet|surjopay/i.test(url)) return true;
+  // Dedicated payment methods / checkout path (excluding IVAC's own appointment pages)
+  if (/\/payment\/(?:payment-methods|process|gateway|checkout)/i.test(url)) return true;
+  return false;
+}
+
+export function findUrlInObject(obj) {
+  if (!obj) return null;
+  if (typeof obj === "string") {
+    if (/^https?:\/\/[^\s"'<>]+/i.test(obj)) return obj;
+    return null;
+  }
+  if (typeof obj === "object") {
+    for (const key of Object.keys(obj)) {
+      const found = findUrlInObject(obj[key]);
+      if (found) return found;
+    }
+  }
+  return null;
+}
+
+export async function handlePaymentPage(page, prompts = null, options = {}) {
+  log.step("Current Page", "Payment");
+  log.info("Reached payment selection step. Preparing DigiPay (DGePay) link extraction without opening the session.");
+
+  await dismissPortalNotices(page).catch(() => {});
+
+  let paymentUrl = null;
+  const onPaymentUrlCaptured = (url) => {
+    if (!paymentUrl && url && isPaymentGatewayUrl(url)) {
+      paymentUrl = url;
+      log.info(`Payment link captured: ${url}`);
+    }
+  };
+
+  // 1. Listen for API responses from the initiate endpoint
+  const responseListener = async (response) => {
+    try {
+      const url = response.url();
+      if (/payment\/.*\/initiate|dg-e_pay\/initiate/i.test(url)) {
+        const location = response.headers()["location"];
+        if (location && isPaymentGatewayUrl(location)) {
+          onPaymentUrlCaptured(location);
+          return;
+        }
+        const body = await response.text().catch(() => "");
+        if (body) {
+          try {
+            const json = JSON.parse(body);
+            const found = findUrlInObject(json);
+            if (found && isPaymentGatewayUrl(found)) {
+              onPaymentUrlCaptured(found);
+            }
+          } catch {
+            const match = body.match(/https?:\/\/[^\s"'<>]*(?:dgepay|checkout|payment-methods)[^\s"'<>]*/i);
+            if (match && isPaymentGatewayUrl(match[0])) {
+              onPaymentUrlCaptured(match[0]);
+            }
+          }
+        }
+      }
+    } catch {}
+  };
+  page.on("response", responseListener);
+
+  // 2. Install route interceptor to ABORT navigation to the payment gateway
+  // so that the session is NEVER touched or opened in this browser.
+  const routeHandler = async (route) => {
+    const reqUrl = route.request().url();
+    if (isPaymentGatewayUrl(reqUrl)) {
+      log.info(`Intercepted payment gateway navigation: ${reqUrl}`);
+      onPaymentUrlCaptured(reqUrl);
+      // Abort the navigation request so remote payment server is not contacted
+      return route.abort("blockedbyclient").catch(() => {});
+    }
+    return typeof route.fallback === "function" ? route.fallback().catch(() => {}) : route.continue().catch(() => {});
+  };
+  await page.route(isPaymentGatewayUrl, routeHandler);
+
+  try {
+    // 3. Find and click "Pay with DGePay" to select DigiPay
+    const dgePayButton = page.locator('button, [role="button"]').filter({
+      hasText: /pay with dgepay|dgepay|digipay/i,
+    }).first();
+
+    const dgePayFound = await dgePayButton.waitFor({ state: "attached", timeout: 15_000 }).then(() => true).catch(() => false);
+    if (dgePayFound) {
+      log.info("Waiting for DigiPay button to become ready...");
+      const readyDeadline = Date.now() + 45_000;
+      while (Date.now() < readyDeadline && !page.isClosed()) {
+        const disabled = await dgePayButton.isDisabled().catch(() => true);
+        if (!disabled) break;
+        await page.waitForTimeout(500).catch(() => {});
+      }
+      log.info("Selecting Pay with DGePay...");
+      await dgePayButton.click({ timeout: 5_000 }).catch(async () => {
+        await dgePayButton.evaluate((btn) => btn.click()).catch(() => {});
+      });
+      await page.waitForTimeout(1_000).catch(() => {});
+    } else {
+      log.warn("DGePay button was not explicitly matched; checking continue button.");
+    }
+
+    // 4. Ensure Turnstile on payment page is solved if present
+    const turnstile = page.locator("#cf-turnstile, iframe[src*='cloudflare'], input[name='cf-turnstile-response']");
+    if (await turnstile.first().isVisible().catch(() => false)) {
+      log.info("Checking Turnstile verification on payment page...");
+      await waitForCaptchaIfNeeded(page);
+    }
+
+    // 5. Find and click "Continue Payment"
+    const continuePayBtn = page.locator('button, [role="button"]').filter({
+      hasText: /continue payment|continue/i,
+    }).last();
+
+    const btnFound = await continuePayBtn.waitFor({ state: "visible", timeout: 20_000 }).then(() => true).catch(() => false);
+    if (btnFound) {
+      const clickDeadline = Date.now() + 30_000;
+      while (Date.now() < clickDeadline && !page.isClosed()) {
+        const disabled = await continuePayBtn.isDisabled().catch(() => true);
+        if (!disabled) break;
+        await page.waitForTimeout(500).catch(() => {});
+      }
+
+      log.info("Clicking Continue Payment to generate payment redirect...");
+      await continuePayBtn.click({ timeout: 5_000 }).catch(async () => {
+        await continuePayBtn.evaluate((b) => b.click()).catch(() => {});
+      });
+    } else {
+      log.warn("Continue Payment button was not found.");
+    }
+
+    // 6. Wait for paymentUrl to be captured
+    log.info("Waiting for payment link to be generated and intercepted...");
+    const captureDeadline = Date.now() + 45_000;
+    while (!paymentUrl && Date.now() < captureDeadline && !page.isClosed()) {
+      await page.waitForTimeout(300).catch(() => {});
+    }
+  } catch (err) {
+    log.warn(`Payment link extraction encountered: ${err.message}`);
+  } finally {
+    page.off("response", responseListener);
+    await page.unroute(isPaymentGatewayUrl, routeHandler).catch(() => {});
+  }
+
+  const activeUser = process.env.IVAC_USER || options.accountName || "";
+
+  if (paymentUrl) {
+    log.paymentLinkReady(paymentUrl, activeUser);
+
+    // Save to disk in logs
+    try {
+      const userDir = path.join(LOGS_ROOT, safeAccountName(activeUser || "default"));
+      await mkdir(userDir, { recursive: true });
+      await writeFile(
+        path.join(userDir, "payment-link.txt"),
+        `Timestamp: ${new Date().toISOString()}\nAccount: ${activeUser}\nPayment Link: ${paymentUrl}\n\nNote: This session was intercepted before opening. Open on your device to complete payment.\n`,
+        "utf8",
+      );
+    } catch {}
+
+    // Send to web frontend
+    sendToPanel({
+      type: "payment-link",
+      paymentUrl,
+    });
+  } else {
+    log.warn("Could not capture payment URL automatically. Browser remains safely on the payment page.");
+    log.paymentStop();
+  }
+
+  return paymentUrl;
+}
+
+async function continueBookingFrom(page, prompts, stage, flowOptions = {}) {
   if (stage === "confirmed") {
     log.success("The booking confirmation page is shown. Check the details and download the invoice in the browser.");
     return;
   }
   if (stage === "payment") {
-    log.paymentStop();
-    return;
+    return handlePaymentPage(page, prompts, flowOptions);
   }
 
   let centre = "the centre selected earlier";
@@ -3276,8 +3683,7 @@ async function continueBookingFrom(page, prompts, stage) {
     const after = await detectPortalPage(page);
     log.step("Current Page", after.label);
     if (after.key === "payment") {
-      log.paymentStop();
-      return;
+      return handlePaymentPage(page, prompts, flowOptions);
     }
   }
 
@@ -3294,8 +3700,7 @@ async function continueBookingFrom(page, prompts, stage) {
     return;
   }
   if (await isPaymentStepReady(page)) {
-    log.paymentStop();
-    return;
+    return handlePaymentPage(page, prompts, flowOptions);
   }
 
   const proceed = await waitForUniqueControlUntilReady(
@@ -3321,7 +3726,8 @@ async function continueBookingFrom(page, prompts, stage) {
 
   if (!await clickPortalControl(page, proceed.locator, { timeout: 5_000 })) return;
   const paymentStepReady = await waitForPortalStep(page, "payment or appointment confirmation", [
-    { locator: page.getByRole("button", { name: /pay now/i }) },
+    { locator: page.getByRole("button", { name: /pay now|continue payment|pay with dgepay/i }) },
+    { locator: page.locator('button, [role="button"]').filter({ hasText: /continue payment|pay with dgepay/i }) },
     { locator: page.getByText(/payment details|payment gateway/i) },
     { locator: page.getByText(/appointment (?:is )?confirmed|booking (?:is )?confirmed/i) },
   ]);
@@ -3331,7 +3737,7 @@ async function continueBookingFrom(page, prompts, stage) {
   }
   const result = await reportVisibleIssues(page);
   if (result.step.key === "payment" || await isPaymentStepReady(page)) {
-    log.paymentStop();
+    return handlePaymentPage(page, prompts, flowOptions);
   } else {
     log.success(`Date submission action completed for ${date}. Complete final review in browser.`);
   }

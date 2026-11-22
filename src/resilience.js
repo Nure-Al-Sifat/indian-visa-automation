@@ -12,9 +12,26 @@ const PAGE_TROUBLE = [
     pattern: /\b50[234]\b|bad gateway|service (?:temporarily )?unavailable|gateway time-?out|server is (?:busy|overloaded)|origin is unreachable|web server is down/i,
   },
   {
+    // Seen live (19 Nov 2026, before 12:20): outside booking hours the portal
+    // answers HTTP 403 with a short page "IMPORTANT NOTICE — Appointment
+    // booking shall remain open from 12:00 Noon to 05:00 PM ...". It opens on
+    // its own, so the page is reloaded often to catch the opening at once.
+    key: "portal-closed",
+    label: "Portal not open yet (booking hours)",
+    pattern: /appointment booking shall remain open from/i,
+  },
+  {
+    // Seen live (19 Nov 2026): "Attention Required! | Cloudflare" /
+    // "Sorry, you have been blocked" with HTTP 403 for every account. Retrying
+    // soon can extend the block, so this waits much longer than a rate limit.
+    key: "cloudflare-block",
+    label: "Blocked by Cloudflare",
+    pattern: /sorry, you have been blocked|you are unable to access|attention required!?\s*\|?\s*cloudflare/i,
+  },
+  {
     key: "rate-limited",
     label: "Too many requests",
-    pattern: /too many requests|\b429\b|rate limit(?:ed)?|you have been (?:temporarily )?blocked/i,
+    pattern: /too many requests|\b429\b|rate limit(?:ed)?|you have been temporarily blocked/i,
   },
   {
     key: "cloudflare-check",
@@ -114,7 +131,29 @@ export async function waitOutServerTrouble(page, { maxWait = 15 * 60_000, reason
     attempt += 1;
     announced = true;
     const rateLimited = trouble.key === "rate-limited";
-    const delay = backoffDelay(attempt, { base: rateLimited ? 12 * baseDelay : baseDelay, cap: rateLimited ? 120_000 : 60_000 });
+    const blocked = trouble.key === "cloudflare-block";
+    // A Cloudflare block: 5, 10, then 15 minutes between checks.
+    const delay = blocked
+      ? backoffDelay(attempt, { base: 60 * baseDelay, cap: 180 * baseDelay })
+      : backoffDelay(attempt, { base: rateLimited ? 12 * baseDelay : baseDelay, cap: rateLimited ? 120_000 : 60_000 });
+    if (trouble.key === "portal-closed") {
+      // Not an error: wait for opening time, checking every 20 seconds, for
+      // as long as it takes (up to 8 hours).
+      if (attempt === 1) log.waiting(`The portal says booking is not open yet${reason ? ` (${reason})` : ""}. Checking every 20s and continuing the moment it opens.`);
+      else if (attempt % 15 === 0) log.waiting(`Still not open (${Math.round((Date.now() - started) / 60_000)} min). Checking every 20s.`);
+      maxWait = Math.max(maxWait, 8 * 60 * 60_000);
+      await page.waitForTimeout(20_000).catch(() => {});
+      await page.reload({ waitUntil: "domcontentloaded", timeout: 60_000 }).catch(() => {});
+      await page.waitForTimeout(1_000).catch(() => {});
+      continue;
+    }
+    if (blocked) {
+      log.error(`Blocked by Cloudflare (HTTP 403)${reason ? ` while ${reason}` : ""}. Waiting ${Math.round(delay / 60_000)} min before checking again; checking sooner can make the block longer. Opening the portal in your own Chrome shows when it is lifted.`);
+      await page.waitForTimeout(delay).catch(() => {});
+      await page.reload({ waitUntil: "domcontentloaded", timeout: 60_000 }).catch(() => {});
+      await page.waitForTimeout(1_500).catch(() => {});
+      continue;
+    }
     if (trouble.key === "cloudflare-check") {
       log.waiting(`Cloudflare is checking the browser${reason ? ` (${reason})` : ""}; waiting (complete it in the browser if it asks).`);
       await page.waitForTimeout(5_000).catch(() => {});
@@ -122,6 +161,24 @@ export async function waitOutServerTrouble(page, { maxWait = 15 * 60_000, reason
     }
     log.warn(`Server trouble: ${trouble.label}${trouble.text ? ` - "${trouble.text}"` : ""}. Waiting ${Math.round(delay / 1000)}s before ${trouble.scope === "page" ? "reloading" : "trying again"} (attempt ${attempt}).`);
     await page.waitForTimeout(delay).catch(() => {});
+    if (trouble.key === "blank") {
+      // Seen live: a page that is only loading slowly looks blank for a while,
+      // and a reload on this busy portal takes long to finish (and on the
+      // upload page sends it back to the booking guide). So wait up to 30s for
+      // content first, and never reload the upload page.
+      const blankDeadline = Date.now() + 30_000;
+      let stillBlank = true;
+      while (!page.isClosed() && Date.now() < blankDeadline) {
+        await page.waitForTimeout(2_000).catch(() => {});
+        const again = await detectServerTrouble(page);
+        if (!again || again.key !== "blank") { stillBlank = false; break; }
+      }
+      if (!stillBlank) continue;
+      if (/\/appointment\/file-upload/.test(page.url())) {
+        log.warn("The upload page stayed blank for 30s; waiting instead of reloading (a reload would leave the upload page).");
+        continue;
+      }
+    }
     if (trouble.scope === "page") {
       await page.reload({ waitUntil: "domcontentloaded", timeout: 60_000 }).catch((error) => {
         log.warn(`Reload did not finish: ${error.message.split("\n")[0]}`);

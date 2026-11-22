@@ -1636,6 +1636,21 @@
         <button type="button" class="xs banner-action" hidden>View Logs</button>
       </div>
 
+      <!-- Payment Link Box (Fresh 1-Time Session) -->
+      <div class="payment-box" hidden style="margin: 10px 0; padding: 12px; background: #f6ffed; border: 1.5px solid #52c41a; border-radius: 12px;">
+        <div style="display:flex; align-items:center; justify-content:space-between; margin-bottom: 8px;">
+          <b style="color: #237804; display:flex; align-items:center; gap:6px;">💳 DigiPay Payment Link</b>
+          <span class="mode-pill" style="background:#52c41a; color:#fff; font-size:11px; padding:2px 8px; border-radius:10px; font-weight:700;">Fresh 1-Time Session</span>
+        </div>
+        <div style="display:flex; gap: 8px; align-items:center;">
+          <input type="text" class="paymentUrlInput" readonly style="flex:1; font-family:monospace; font-size:12px; padding:6px 10px; background:#fff; border:1px solid #b7eb8f; border-radius:6px; color:#135200; font-weight:600;" aria-label="Payment URL">
+          <button type="button" class="primary sm copyPaymentBtn" style="white-space:nowrap; padding:6px 14px; font-weight:700; background:#52c41a; border-color:#52c41a;">📋 Copy Link</button>
+        </div>
+        <div style="font-size: 11px; color: #595959; margin-top: 6px;">
+          ⚠ Note: This session was intercepted before opening. Open on your device/phone to pay (merchant allows only 1 attempt).
+        </div>
+      </div>
+
       <!-- OTP Entry Panel (Shown when active or needs OTP) -->
       <div class="otp-box" hidden>
         <div class="otp-top">
@@ -2568,11 +2583,24 @@
 
     const banner = $(".banner", node);
     const bannerBtn = $(".banner-action", node);
+    const payBox = $(".payment-box", node);
     if (a.state === "payment") {
       banner.hidden = false;
       banner.className = "banner ok";
-      $(".banner-text", banner).textContent = "Payment page reached! Complete payment now in this account's browser (~10 min window).";
-      bannerBtn.hidden = true;
+      if (a.paymentUrl) {
+        $(".banner-text", banner).innerHTML = "💳 <b>DigiPay payment link ready!</b> Copy link to pay on your device.";
+        bannerBtn.hidden = false;
+        bannerBtn.textContent = "📋 Copy Link";
+        bannerBtn.onclick = (e) => {
+          e.stopPropagation();
+          navigator.clipboard.writeText(a.paymentUrl);
+          bannerBtn.textContent = "✔ Copied!";
+          setTimeout(() => { bannerBtn.textContent = "📋 Copy Link"; }, 2500);
+        };
+      } else {
+        $(".banner-text", banner).textContent = "Payment page reached! Complete payment now in this account's browser (~10 min window).";
+        bannerBtn.hidden = true;
+      }
     } else if (a.state === "done") {
       banner.hidden = false;
       banner.className = "banner ok";
@@ -2585,6 +2613,25 @@
       bannerBtn.hidden = false;
     } else {
       banner.hidden = true;
+    }
+
+    if (payBox) {
+      if (a.paymentUrl) {
+        payBox.hidden = false;
+        const input = $(".paymentUrlInput", payBox);
+        if (input) input.value = a.paymentUrl;
+        const copyBtn = $(".copyPaymentBtn", payBox);
+        if (copyBtn) {
+          copyBtn.onclick = (e) => {
+            e.stopPropagation();
+            navigator.clipboard.writeText(a.paymentUrl);
+            copyBtn.textContent = "✔ Copied!";
+            setTimeout(() => { copyBtn.textContent = "📋 Copy Link"; }, 2500);
+          };
+        }
+      } else {
+        payBox.hidden = true;
+      }
     }
 
     // Smart OTP visibility: show when running/needs-otp; highlight strongly when needsOtp!
@@ -2898,8 +2945,8 @@
       pill.className = "health-pill";
       pill.textContent = cb.enabled === false ? "● Breaker Off" : "● Portal Healthy";
       const r = cb.recent || {};
-      const errs = (r.count429 || 0) + (r.count5xx || 0) + (r.countNet || 0);
-      reasonEl.textContent = errs > 0 ? `60s: 429=${r.count429 || 0}, 5xx=${r.count5xx || 0}, Net=${r.countNet || 0}` : "";
+      const errs = (r.count403 || 0) + (r.count429 || 0) + (r.count5xx || 0) + (r.countNet || 0);
+      reasonEl.textContent = errs > 0 ? `60s: 403=${r.count403 || 0}, 429=${r.count429 || 0}, 5xx=${r.count5xx || 0}, Net=${r.countNet || 0}` : "";
       cbBtn.textContent = "Pause Queue";
     }
 
