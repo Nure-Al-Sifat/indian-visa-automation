@@ -1,11 +1,20 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { access, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { BrowserPool, shouldBlockRequest } from "../src/browser-pool.js";
+import {
+  BrowserPool,
+  calculateAccountFingerprint,
+  cleanAccountSession,
+  fingerprintFilePath,
+  reconcileAccountSession,
+  saveAccountFingerprint,
+  sessionFilePath,
+  shouldBlockRequest,
+} from "../src/browser-pool.js";
 import { CircuitBreaker } from "../src/circuit-breaker.js";
 import { SessionLogger } from "../src/session-logger.js";
 
@@ -372,6 +381,110 @@ test("Radar detects portal open -> auto-wakes Standby accounts, plus Live Peek &
     await call("POST", "/api/stop-all");
   } finally {
     child.kill();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("Session Reconciliation: automatically invalidates old session when credentials or documents change, preserves identical runs, and supports manual clean", async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), "ivac-session-reconcile-"));
+  const sessionsRoot = path.join(dir, "sessions");
+  const userDataRoot = path.join(dir, "user-data");
+  const projectRoot = dir;
+  const docFolder = path.join(dir, "doc_file", "user5");
+
+  await mkdir(sessionsRoot, { recursive: true });
+  await mkdir(userDataRoot, { recursive: true });
+  await mkdir(docFolder, { recursive: true });
+
+  const credsA = { contactNumber: "01954433122", password: "SecretPassword1" };
+  const pdf1 = path.join(docFolder, "01 ApplicantA.pdf");
+  await writeFile(pdf1, "%PDF-1.4 applicant A");
+
+  try {
+    // 1. Initial run: no session exists yet
+    const r1 = await reconcileAccountSession("user5", credsA, docFolder, {
+      sessionsRoot,
+      userDataRoot,
+      projectRoot,
+    });
+    assert.equal(r1.neededClean, false, "no clean needed when no session exists");
+    assert.equal(r1.cleaned, false);
+    assert.ok(r1.fingerprint, "fingerprint is generated");
+
+    // Save session and fingerprint as if user5 completed login
+    await saveAccountFingerprint(sessionsRoot, "user5", r1.fingerprint);
+    const sessionFile = sessionFilePath(sessionsRoot, "user5");
+    await writeFile(sessionFile, JSON.stringify({ cookies: [{ name: "token", value: "jwt-for-applicant-a" }] }));
+
+    // Also write mock booking-preferences, payment link, and user-data
+    const prefFile = path.join(projectRoot, "booking-preferences.user5.json");
+    await writeFile(prefFile, JSON.stringify({ centre: "Dhaka" }));
+    const logDir = path.join(projectRoot, "logs", "user5");
+    await mkdir(logDir, { recursive: true });
+    const payLinkFile = path.join(logDir, "payment-link.txt");
+    await writeFile(payLinkFile, "https://checkout.dgepay.net/mock-a");
+    const uDir = path.join(userDataRoot, "user5");
+    await mkdir(uDir, { recursive: true });
+
+    // 2. Second run with IDENTICAL documents and credentials: session should be preserved!
+    const r2 = await reconcileAccountSession("user5", credsA, docFolder, {
+      sessionsRoot,
+      userDataRoot,
+      projectRoot,
+    });
+    assert.equal(r2.neededClean, false, "identical run preserves existing session");
+    assert.equal(r2.matched, true);
+    assert.equal(r2.cleaned, false);
+    assert.equal(await access(sessionFile).then(() => true).catch(() => false), true, "session file kept intact");
+    assert.equal(await access(prefFile).then(() => true).catch(() => false), true, "preferences kept intact");
+
+    // 3. User replaces the applicant's PDF with a new applicant's PDF!
+    await rm(pdf1);
+    const pdf2 = path.join(docFolder, "01 ApplicantB.pdf");
+    await writeFile(pdf2, "%PDF-1.4 applicant B (different content and size)");
+
+    const r3 = await reconcileAccountSession("user5", credsA, docFolder, {
+      sessionsRoot,
+      userDataRoot,
+      projectRoot,
+    });
+    assert.equal(r3.neededClean, true, "detected changed documents");
+    assert.equal(r3.cleaned, true, "old session automatically cleaned");
+    assert.notEqual(r3.fingerprint, r1.fingerprint, "fingerprint changed for new document");
+
+    // Verify all old session traces were completely wiped
+    assert.equal(await access(sessionFile).then(() => true).catch(() => false), false, "old session file deleted");
+    assert.equal(await access(prefFile).then(() => true).catch(() => false), false, "old preferences deleted");
+    assert.equal(await access(payLinkFile).then(() => true).catch(() => false), false, "old payment link deleted");
+    assert.equal(await access(uDir).then(() => true).catch(() => false), false, "old user-data deleted");
+
+    // Save session for Applicant B
+    await saveAccountFingerprint(sessionsRoot, "user5", r3.fingerprint);
+    await writeFile(sessionFile, JSON.stringify({ cookies: [{ name: "token", value: "jwt-for-applicant-b" }] }));
+
+    // 4. User changes mobile number or password in credentials
+    const credsB = { contactNumber: "01711223344", password: "SecretPassword2" };
+    const r4 = await reconcileAccountSession("user5", credsB, docFolder, {
+      sessionsRoot,
+      userDataRoot,
+      projectRoot,
+    });
+    assert.equal(r4.neededClean, true, "detected changed credentials");
+    assert.equal(r4.cleaned, true, "old session automatically cleaned on credential change");
+    assert.equal(await access(sessionFile).then(() => true).catch(() => false), false, "session file deleted");
+
+    // 5. Manual cleanAccountSession
+    await writeFile(sessionFile, "mock");
+    await writeFile(prefFile, "mock");
+    const manualClean = await cleanAccountSession("user5", {
+      sessionsRoot,
+      userDataRoot,
+      projectRoot,
+    });
+    assert.equal(manualClean.cleaned, true);
+    assert.equal(await access(sessionFile).then(() => true).catch(() => false), false);
+    assert.equal(await access(prefFile).then(() => true).catch(() => false), false);
+  } finally {
     await rm(dir, { recursive: true, force: true });
   }
 });

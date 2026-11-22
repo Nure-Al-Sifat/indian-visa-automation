@@ -2096,10 +2096,11 @@ const UPLOAD_SERVER_ERROR_PATTERN = /internal server error|server error|try agai
 // exists") were reported as failed. So: no reload. First wait longer on the
 // same page (uploads took up to 55s); only if the portal itself has left the
 // upload page, go back through Next Step -> Confirm and read the count there.
-async function recheckApplicantCountAfterReload(page, applicantLabel, expectedCount = 1) {
+async function recheckApplicantCountAfterReload(page, applicantLabel, expectedCount = 1, options = {}) {
   log.warn(`${applicantLabel}: the page has not shown the upload yet; waiting longer (no reload: this portal loses the upload page on reload).`);
   const readCount = async () => getApplicantCount(await page.locator("body").innerText({ timeout: 2_000 }).catch(() => ""));
-  const waitDeadline = Date.now() + 3 * 60_000;
+  const timeoutMs = typeof options?.uploadRecheckTimeoutMs === "number" ? options.uploadRecheckTimeoutMs : 15_000;
+  const waitDeadline = Date.now() + timeoutMs;
   let last = null;
   while (!page.isClosed() && Date.now() < waitDeadline) {
     last = await readCount();
@@ -2164,7 +2165,8 @@ export function planApplicantUploads(applicants, pageText) {
   };
 }
 
-async function uploadApplicantPdfs(page, prompts, applicants, { autoConfirmApplicants = false } = {}) {
+async function uploadApplicantPdfs(page, prompts, applicants, options = {}) {
+  const { autoConfirmApplicants = false } = options;
   lastUploadIssueKeys = [];
   lastUploadIssueText = "";
   const usedInputs = new Set();
@@ -2229,7 +2231,7 @@ async function uploadApplicantPdfs(page, prompts, applicants, { autoConfirmAppli
     if (FILE_ALREADY_EXISTS_PATTERN.test(report.pageText)) {
       // The server may already have this very file (an earlier attempt that
       // the page never showed). Ask the server before giving up on it.
-      const serverCount = await recheckApplicantCountAfterReload(page, applicant.label, applicantNumber);
+      const serverCount = await recheckApplicantCountAfterReload(page, applicant.label, applicantNumber, options);
       if (serverCount !== null && serverCount >= applicantNumber) {
         log.success(`Applicant ${applicantNumber} (${applicant.label}) is already on the portal. Count: ${serverCount}.`);
         continue;
@@ -2254,7 +2256,7 @@ async function uploadApplicantPdfs(page, prompts, applicants, { autoConfirmAppli
 
     let acceptedCount = await waitForApplicantCount(page, applicantNumber);
     if (acceptedCount === FILE_ALREADY_UPLOADED) {
-      const serverCount = await recheckApplicantCountAfterReload(page, applicant.label, applicantNumber);
+      const serverCount = await recheckApplicantCountAfterReload(page, applicant.label, applicantNumber, options);
       if (serverCount !== null && serverCount >= applicantNumber) {
         log.success(`Applicant ${applicantNumber} (${applicant.label}) is already on the portal. Count: ${serverCount}.`);
         continue;
@@ -2281,7 +2283,7 @@ async function uploadApplicantPdfs(page, prompts, applicants, { autoConfirmAppli
     // Reload and read the server's count before deciding it failed, so the
     // same file is never uploaded twice.
     if (acceptedCount === null || acceptedCount < applicantNumber) {
-      const serverCount = await recheckApplicantCountAfterReload(page, applicant.label, applicantNumber);
+      const serverCount = await recheckApplicantCountAfterReload(page, applicant.label, applicantNumber, options);
       if (serverCount !== null && serverCount >= applicantNumber) {
         acceptedCount = serverCount;
       } else {
@@ -3565,11 +3567,12 @@ export async function handlePaymentPage(page, prompts = null, options = {}) {
 
   try {
     // 3. Find and click "Pay with DGePay" to select DigiPay
+    const buttonTimeout = typeof options.buttonTimeout === "number" ? options.buttonTimeout : 8_000;
     const dgePayButton = page.locator('button, [role="button"]').filter({
       hasText: /pay with dgepay|dgepay|digipay/i,
     }).first();
 
-    const dgePayFound = await dgePayButton.waitFor({ state: "attached", timeout: 15_000 }).then(() => true).catch(() => false);
+    const dgePayFound = await dgePayButton.waitFor({ state: "attached", timeout: buttonTimeout }).then(() => true).catch(() => false);
     if (dgePayFound) {
       log.info("Waiting for DigiPay button to become ready...");
       const readyDeadline = Date.now() + 45_000;
@@ -3599,7 +3602,7 @@ export async function handlePaymentPage(page, prompts = null, options = {}) {
       hasText: /continue payment|continue/i,
     }).last();
 
-    const btnFound = await continuePayBtn.waitFor({ state: "visible", timeout: 20_000 }).then(() => true).catch(() => false);
+    const btnFound = await continuePayBtn.waitFor({ state: "visible", timeout: buttonTimeout }).then(() => true).catch(() => false);
     if (btnFound) {
       const clickDeadline = Date.now() + 30_000;
       while (Date.now() < clickDeadline && !page.isClosed()) {
@@ -3616,11 +3619,13 @@ export async function handlePaymentPage(page, prompts = null, options = {}) {
       log.warn("Continue Payment button was not found.");
     }
 
-    // 6. Wait for paymentUrl to be captured
-    log.info("Waiting for payment link to be generated and intercepted...");
-    const captureDeadline = Date.now() + 45_000;
-    while (!paymentUrl && Date.now() < captureDeadline && !page.isClosed()) {
-      await page.waitForTimeout(300).catch(() => {});
+    // 6. Wait for paymentUrl to be captured only if a payment button was clicked
+    if (btnFound || dgePayFound) {
+      log.info("Waiting for payment link to be generated and intercepted...");
+      const captureDeadline = Date.now() + 45_000;
+      while (!paymentUrl && Date.now() < captureDeadline && !page.isClosed()) {
+        await page.waitForTimeout(300).catch(() => {});
+      }
     }
   } catch (err) {
     log.warn(`Payment link extraction encountered: ${err.message}`);

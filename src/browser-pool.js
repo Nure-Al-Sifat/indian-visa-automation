@@ -2,7 +2,8 @@
 // Runs multiple isolated BrowserContexts inside shared Chrome server processes
 // to reduce RAM and disk overhead dramatically while keeping every account's
 // cookies, localStorage, and navigation state 100% isolated.
-import { access, mkdir } from "node:fs/promises";
+import { access, mkdir, readFile, readdir, rm, stat, unlink, writeFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
 import path from "node:path";
 import { chromium } from "patchright";
 import { safeAccountName } from "./accounts.js";
@@ -65,6 +66,187 @@ export async function saveContextSession(context, sessionsRoot, accountName) {
   try {
     await mkdir(sessionsRoot, { recursive: true });
     await context.storageState({ path: sessionFilePath(sessionsRoot, accountName) });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function fingerprintFilePath(sessionsRoot, accountName) {
+  return path.join(sessionsRoot, `${safeAccountName(accountName)}.fingerprint.json`);
+}
+
+export async function calculateAccountFingerprint(accountName, credentials = {}, docFolder = "") {
+  const hash = createHash("sha256");
+  hash.update(`account:${safeAccountName(accountName)}\n`);
+  hash.update(`contact:${credentials?.contactNumber || ""}\n`);
+  hash.update(`password:${credentials?.password || ""}\n`);
+
+  if (docFolder) {
+    try {
+      const entries = await readdir(docFolder, { withFileTypes: true });
+      const pdfs = entries
+        .filter((entry) => entry.isFile() && /\.pdf$/i.test(entry.name))
+        .map((entry) => entry.name)
+        .sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+
+      for (const pdfName of pdfs) {
+        const fullPath = path.join(docFolder, pdfName);
+        const fileStat = await stat(fullPath).catch(() => null);
+        if (fileStat) {
+          hash.update(`pdf:${pdfName}:${fileStat.size}:${fileStat.mtimeMs}\n`);
+        }
+      }
+    } catch {}
+  }
+
+  return hash.digest("hex");
+}
+
+export async function cleanAccountSession(accountName, {
+  sessionsRoot = "",
+  userDataRoot = "",
+  projectRoot = "",
+} = {}) {
+  const safeName = safeAccountName(accountName);
+  const removed = [];
+
+  // 1. StorageState session file and fingerprint
+  if (sessionsRoot) {
+    const sFile = sessionFilePath(sessionsRoot, safeName);
+    try {
+      await unlink(sFile);
+      removed.push(sFile);
+    } catch {}
+
+    const fpFile = fingerprintFilePath(sessionsRoot, safeName);
+    try {
+      await unlink(fpFile);
+      removed.push(fpFile);
+    } catch {}
+  }
+
+  // 2. Booking preferences and payment link logs
+  if (projectRoot) {
+    const prefFiles = [
+      path.join(projectRoot, `booking-preferences.${safeName}.json`),
+      path.join(projectRoot, "logs", safeName, "payment-link.txt"),
+    ];
+    for (const f of prefFiles) {
+      try {
+        await unlink(f);
+        removed.push(f);
+      } catch {}
+    }
+  }
+
+  // 3. Persistent Chromium profile (if standalone)
+  if (userDataRoot) {
+    const userDir = path.join(userDataRoot, safeName);
+    try {
+      await rm(userDir, { recursive: true, force: true });
+      removed.push(userDir);
+    } catch {}
+  }
+
+  return {
+    cleaned: removed.length > 0,
+    filesRemoved: removed,
+  };
+}
+
+export async function reconcileAccountSession(
+  accountName,
+  credentials = {},
+  docFolder = "",
+  {
+    sessionsRoot = "",
+    userDataRoot = "",
+    projectRoot = "",
+  } = {},
+) {
+  const safeName = safeAccountName(accountName);
+  const fingerprint = await calculateAccountFingerprint(safeName, credentials, docFolder);
+
+  // Check if session file or user-data profile exists
+  let hasExistingSession = false;
+  if (sessionsRoot) {
+    const sFile = sessionFilePath(sessionsRoot, safeName);
+    hasExistingSession = await access(sFile).then(() => true).catch(() => false);
+  }
+  if (!hasExistingSession && userDataRoot) {
+    const uDir = path.join(userDataRoot, safeName);
+    hasExistingSession = await access(uDir).then(() => true).catch(() => false);
+  }
+
+  // If no session exists at all, there is nothing to clean
+  if (!hasExistingSession) {
+    return {
+      neededClean: false,
+      cleaned: false,
+      fingerprint,
+      reason: "no_existing_session",
+    };
+  }
+
+  // Read saved fingerprint
+  let savedFingerprint = "";
+  if (sessionsRoot) {
+    const fpFile = fingerprintFilePath(sessionsRoot, safeName);
+    try {
+      const data = JSON.parse(await readFile(fpFile, "utf8"));
+      savedFingerprint = typeof data === "string" ? data : (data?.fingerprint || "");
+    } catch {
+      savedFingerprint = "";
+    }
+  }
+
+  // If fingerprints match, credentials and documents are identical; safely reuse session!
+  if (savedFingerprint && savedFingerprint === fingerprint) {
+    return {
+      neededClean: false,
+      cleaned: false,
+      fingerprint,
+      matched: true,
+      reason: "fingerprint_matched",
+    };
+  }
+
+  // Fingerprint mismatch or missing: documents or credentials changed!
+  const cleanResult = await cleanAccountSession(safeName, {
+    sessionsRoot,
+    userDataRoot,
+    projectRoot,
+  });
+
+  return {
+    neededClean: true,
+    cleaned: cleanResult.cleaned,
+    filesRemoved: cleanResult.filesRemoved,
+    fingerprint,
+    matched: false,
+    reason: savedFingerprint ? "fingerprint_changed" : "fingerprint_unrecorded",
+  };
+}
+
+export async function saveAccountFingerprint(sessionsRoot, accountName, fingerprint) {
+  if (!sessionsRoot || !accountName || !fingerprint) return false;
+  try {
+    await mkdir(sessionsRoot, { recursive: true });
+    const fpFile = fingerprintFilePath(sessionsRoot, accountName);
+    await writeFile(
+      fpFile,
+      JSON.stringify(
+        {
+          account: safeAccountName(accountName),
+          fingerprint,
+          updatedAt: new Date().toISOString(),
+        },
+        null,
+        2,
+      ),
+      "utf8",
+    );
     return true;
   } catch {
     return false;

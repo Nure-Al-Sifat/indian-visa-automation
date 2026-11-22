@@ -13,7 +13,7 @@ import path from "node:path";
 import { Readable } from "node:stream";
 import { fileURLToPath } from "node:url";
 import { parseAccounts, safeAccountName } from "./accounts.js";
-import { BrowserPool } from "./browser-pool.js";
+import { BrowserPool, cleanAccountSession } from "./browser-pool.js";
 import { CircuitBreaker } from "./circuit-breaker.js";
 import { SessionLogger } from "./session-logger.js";
 
@@ -21,6 +21,7 @@ const PROJECT_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), 
 const CREDENTIALS_PATH = process.env.IVAC_CREDENTIALS ? path.resolve(process.env.IVAC_CREDENTIALS) : path.join(PROJECT_ROOT, "credentials.json");
 const DATA_DIR = process.env.IVAC_CREDENTIALS ? path.dirname(CREDENTIALS_PATH) : PROJECT_ROOT;
 const DOC_ROOT = process.env.IVAC_DOC_ROOT ? path.resolve(process.env.IVAC_DOC_ROOT) : path.join(PROJECT_ROOT, "doc_file");
+const SESSIONS_ROOT = process.env.IVAC_SESSIONS_ROOT ? path.resolve(process.env.IVAC_SESSIONS_ROOT) : path.join(PROJECT_ROOT, "sessions");
 const LOGS_ROOT = process.env.IVAC_LOGS_ROOT ? path.resolve(process.env.IVAC_LOGS_ROOT) : path.join(DATA_DIR, "logs");
 const SETTINGS_PATH = path.join(DATA_DIR, "panel-settings.json");
 const CUSTOM_RUNNER = Boolean(process.env.IVAC_RUNNER);
@@ -913,6 +914,13 @@ async function saveAccount(form) {
     }
     for (const { name: fileName, buffer } of buffers) await writeFile(path.join(folder, fileName), buffer);
   }
+  if (shouldWriteDocs || contactNumber !== existing.contactNumber || (password.trim() && password !== existing.password)) {
+    await cleanAccountSession(name, {
+      sessionsRoot: SESSIONS_ROOT,
+      userDataRoot: path.join(PROJECT_ROOT, "user-data"),
+      projectRoot: PROJECT_ROOT,
+    }).catch(() => {});
+  }
   scheduleAccountBroadcast(name);
   return { ok: true, account: await accountView(name) };
 }
@@ -923,6 +931,11 @@ async function removeAccount(name) {
   if (isActive(runnerFor(name))) return { ok: false, error: `${name} is running. Stop it first.` };
   delete named[name];
   await writeCredentialsJson(named);
+  await cleanAccountSession(name, {
+    sessionsRoot: SESSIONS_ROOT,
+    userDataRoot: path.join(PROJECT_ROOT, "user-data"),
+    projectRoot: PROJECT_ROOT,
+  }).catch(() => {});
   const folder = path.join(DOC_ROOT, safeAccountName(name));
   const archive = path.join(DOC_ROOT, "_removed", `${safeAccountName(name)}-${new Date().toISOString().replace(/[:.]/g, "-")}`);
   await mkdir(path.dirname(archive), { recursive: true });
@@ -1095,6 +1108,20 @@ async function handle(req, res) {
       return sendJson(res, 200, startRunner(name));
     }
     if (req.method === "POST" && action === "stop") return sendJson(res, 200, stopRunner(name));
+    if (req.method === "POST" && action === "clear-session") {
+      const runner = runnerFor(name);
+      if (isActive(runner)) {
+        return sendJson(res, 400, { ok: false, error: `${name} is running. Stop it before clearing its session.` });
+      }
+      const result = await cleanAccountSession(name, {
+        sessionsRoot: SESSIONS_ROOT,
+        userDataRoot: path.join(PROJECT_ROOT, "user-data"),
+        projectRoot: PROJECT_ROOT,
+      });
+      addLog(runner, "info", "Cleared cached browser session, cookies, and booking preferences.");
+      scheduleAccountBroadcast(name);
+      return sendJson(res, 200, { ok: true, cleaned: result.cleaned, filesRemoved: result.filesRemoved });
+    }
     if (req.method === "POST" && (action === "resume" || action === "reload")) return sendJson(res, 200, sendToRunner(name, { type: action }));
     if (req.method === "POST" && action === "focus") return sendJson(res, 200, sendToRunner(name, { type: "focus" }));
     if (req.method === "POST" && action === "peek") {

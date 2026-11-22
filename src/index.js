@@ -22,6 +22,8 @@ import {
   LIGHTWEIGHT_CHROME_ARGS,
   installLightweightRouting,
   loadExistingSessionPath,
+  reconcileAccountSession,
+  saveAccountFingerprint,
   saveContextSession,
 } from "./browser-pool.js";
 import { spawn } from "node:child_process";
@@ -592,6 +594,19 @@ async function main() {
       );
       await new Promise((resolve) => setTimeout(resolve, startDelay));
     }
+
+    const docFolder = path.join(DOC_ROOT, safeAccountName(ACTIVE_USER));
+    const reconciliation = await reconcileAccountSession(ACTIVE_USER, credentials, docFolder, {
+      sessionsRoot: SESSIONS_ROOT,
+      userDataRoot: path.join(PROJECT_ROOT, "user-data"),
+      projectRoot: PROJECT_ROOT,
+    });
+    if (reconciliation.cleaned) {
+      log.warn(
+        `[${ACTIVE_USER}] Credentials or documents changed since previous run. Cleaned cached session/storage for a fresh start.`,
+      );
+    }
+    await saveAccountFingerprint(SESSIONS_ROOT, ACTIVE_USER, reconciliation.fingerprint);
   }
 
   const pooledWs = (process.env.IVAC_BROWSER_WS || "").trim();
