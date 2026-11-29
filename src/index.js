@@ -629,7 +629,8 @@ async function main() {
       `Connected to shared browser pool (isolated context${sessionPath ? ", restored saved session" : ""}).`,
     );
   } else {
-    const headless = process.env.IVAC_HEADLESS === "1";
+    const hasNoDisplay = process.platform === "linux" && !process.env.DISPLAY && !process.env.WAYLAND_DISPLAY;
+    const headless = process.env.IVAC_HEADLESS === "1" || (process.env.IVAC_HEADLESS !== "0" && hasNoDisplay);
     const channel = resolveChromeChannel();
     context = await chromium.launchPersistentContext(BROWSER_DATA_PATH, {
       ...(channel ? { channel } : {}),

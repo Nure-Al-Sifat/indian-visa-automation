@@ -280,7 +280,8 @@ export class BrowserPool {
   } = {}) {
     this.maxContextsPerBrowser = Math.max(1, Number(maxContextsPerBrowser) || 10);
     this.idleCloseMs = Math.max(0, Number(idleCloseMs) || 0);
-    this.headless = Boolean(headless);
+    const hasNoDisplay = process.platform === "linux" && !process.env.DISPLAY && !process.env.WAYLAND_DISPLAY;
+    this.headless = Boolean(headless || hasNoDisplay);
     this.launcher = launcher;
     this.onChange = onChange;
     this.slots = []; // { id, server, wsEndpoint, accounts: Set<string>, idleTimer, closing }
@@ -293,7 +294,8 @@ export class BrowserPool {
       this.maxContextsPerBrowser = Math.max(1, Math.min(25, Number(maxContextsPerBrowser) || 10));
     }
     if (headless !== undefined) {
-      this.headless = Boolean(headless);
+      const hasNoDisplay = process.platform === "linux" && !process.env.DISPLAY && !process.env.WAYLAND_DISPLAY;
+      this.headless = Boolean(headless || hasNoDisplay);
     }
     this._notify();
   }

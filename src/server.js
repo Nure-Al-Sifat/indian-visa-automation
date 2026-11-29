@@ -28,6 +28,7 @@ const CUSTOM_RUNNER = Boolean(process.env.IVAC_RUNNER);
 const RUNNER_PATH = process.env.IVAC_RUNNER ? path.resolve(process.env.IVAC_RUNNER) : path.join(PROJECT_ROOT, "src", "index.js");
 const PANEL_HTML = path.join(PROJECT_ROOT, "src", "panel", "index.html");
 const IS_CONTAINER = existsSync("/.dockerenv") || Boolean(process.env.DOCKER_CONTAINER || process.env.KUBERNETES_SERVICE_HOST);
+const HAS_NO_DISPLAY = process.platform === "linux" && !process.env.DISPLAY && !process.env.WAYLAND_DISPLAY;
 const PORT = Number(process.env.IVAC_PANEL_PORT || process.env.PORT || 4370);
 const HOST = process.env.IVAC_PANEL_HOST || process.env.HOST || (IS_CONTAINER || process.env.PORT || process.env.IVAC_ALLOWED_HOSTS ? "0.0.0.0" : "127.0.0.1");
 const DEFAULT_STAGGER_SECONDS = Math.max(0, Number(process.env.IVAC_STAGGER_SECONDS ?? 20));
@@ -50,7 +51,7 @@ const settings = {
   blockAssets: process.env.IVAC_BLOCK_ASSETS !== "0",
   journalMode: process.env.IVAC_JOURNAL_MODE === "full" ? "full" : "on-demand",
   circuitBreakerEnabled: process.env.IVAC_CIRCUIT_BREAKER !== "0",
-  headless: process.env.IVAC_HEADLESS === "1",
+  headless: process.env.IVAC_HEADLESS === "1" || (process.env.IVAC_HEADLESS !== "0" && (IS_CONTAINER || HAS_NO_DISPLAY)),
   radarIntervalSeconds: Math.max(3, Number(process.env.IVAC_RADAR_INTERVAL_SECONDS || 10)),
   accountRoles: {},
 };
