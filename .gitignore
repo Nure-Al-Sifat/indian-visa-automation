@@ -6,3 +6,4 @@ logs/
 sessions/
 booking-preferences*.json
 panel-settings*.json
+.env
