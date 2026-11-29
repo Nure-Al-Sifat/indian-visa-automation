@@ -2,6 +2,7 @@
 // Runs multiple isolated BrowserContexts inside shared Chrome server processes
 // to reduce RAM and disk overhead dramatically while keeping every account's
 // cookies, localStorage, and navigation state 100% isolated.
+import { existsSync } from "node:fs";
 import { access, mkdir, readFile, readdir, rm, stat, unlink, writeFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import path from "node:path";
@@ -12,6 +13,9 @@ const BLOCKED_RESOURCE_TYPES = new Set(["image", "media", "font"]);
 const TRACKER_URL_PATTERN = /google-analytics\.com|googletagmanager\.com|doubleclick\.net|clarity\.ms|hotjar\.com|cloudflareinsights\.com|facebook\.net\/.*fbevents/i;
 const PROTECTED_ASSET_PATTERN = /challenges\.cloudflare\.com|turnstile|captcha|sslcommerz|bka\.sh|bkash|nagad|amarpay|checkout|payment-?gateway/i;
 
+const IS_CONTAINER = existsSync("/.dockerenv") || Boolean(process.env.DOCKER_CONTAINER || process.env.KUBERNETES_SERVICE_HOST);
+const IS_ROOT_LINUX = process.platform === "linux" && typeof process.getuid === "function" && process.getuid() === 0;
+
 export const LIGHTWEIGHT_CHROME_ARGS = [
   "--disable-quic",
   "--disable-extensions",
@@ -20,6 +24,7 @@ export const LIGHTWEIGHT_CHROME_ARGS = [
   "--disable-default-apps",
   "--disable-translate",
   "--mute-audio",
+  ...(IS_CONTAINER || IS_ROOT_LINUX ? ["--no-sandbox", "--disable-setuid-sandbox", "--disable-dev-shm-usage"] : []),
 ];
 
 export function shouldBlockRequest(resourceType, url) {

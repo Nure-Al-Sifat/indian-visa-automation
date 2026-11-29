@@ -1,0 +1,9 @@
+node_modules/
+.git/
+.env
+user-data*/
+logs/
+sessions/
+booking-preferences*.json
+panel-settings*.json
+npm-debug.log*
