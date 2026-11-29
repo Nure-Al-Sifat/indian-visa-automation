@@ -23,6 +23,7 @@ import {
   installLightweightRouting,
   loadExistingSessionPath,
   reconcileAccountSession,
+  resolveChromeChannel,
   saveAccountFingerprint,
   saveContextSession,
 } from "./browser-pool.js";
@@ -629,8 +630,9 @@ async function main() {
     );
   } else {
     const headless = process.env.IVAC_HEADLESS === "1";
+    const channel = resolveChromeChannel();
     context = await chromium.launchPersistentContext(BROWSER_DATA_PATH, {
-      channel: "chrome",
+      ...(channel ? { channel } : {}),
       headless,
       viewport: null,
       args: [

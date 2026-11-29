@@ -16,6 +16,16 @@ const PROTECTED_ASSET_PATTERN = /challenges\.cloudflare\.com|turnstile|captcha|s
 const IS_CONTAINER = existsSync("/.dockerenv") || Boolean(process.env.DOCKER_CONTAINER || process.env.KUBERNETES_SERVICE_HOST);
 const IS_ROOT_LINUX = process.platform === "linux" && typeof process.getuid === "function" && process.getuid() === 0;
 
+export function resolveChromeChannel() {
+  if (process.env.IVAC_CHROME_CHANNEL !== undefined) {
+    return process.env.IVAC_CHROME_CHANNEL || undefined;
+  }
+  if (process.platform === "linux" && !existsSync("/opt/google/chrome/chrome")) {
+    return undefined;
+  }
+  return "chrome";
+}
+
 export const LIGHTWEIGHT_CHROME_ARGS = [
   "--disable-quic",
   "--disable-extensions",
@@ -296,8 +306,9 @@ export class BrowserPool {
 
   async _launchServer() {
     if (this.launcher) return this.launcher({ headless: this.headless });
+    const channel = resolveChromeChannel();
     return chromium.launchServer({
-      channel: "chrome",
+      ...(channel ? { channel } : {}),
       headless: this.headless,
       args: [
         ...LIGHTWEIGHT_CHROME_ARGS,

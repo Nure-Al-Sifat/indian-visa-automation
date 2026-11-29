@@ -4,7 +4,7 @@ WORKDIR /app
 
 # Install production dependencies and Google Chrome with all required Linux libraries
 COPY package.json package-lock.json ./
-RUN npm ci --omit=dev && npx patchright install --with-deps chrome
+RUN npm ci --omit=dev && (npx patchright install --with-deps chrome || npx patchright install --with-deps chromium)
 
 # Copy application source
 COPY . .
