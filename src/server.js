@@ -6,7 +6,7 @@
 // change must come from the panel page itself (custom header + origin check),
 // because the panel handles passwords.
 import { spawn } from "node:child_process";
-import { createReadStream } from "node:fs";
+import { createReadStream, existsSync } from "node:fs";
 import { mkdir, readFile, readdir, rename, stat, writeFile } from "node:fs/promises";
 import http from "node:http";
 import path from "node:path";
@@ -27,8 +27,9 @@ const SETTINGS_PATH = path.join(DATA_DIR, "panel-settings.json");
 const CUSTOM_RUNNER = Boolean(process.env.IVAC_RUNNER);
 const RUNNER_PATH = process.env.IVAC_RUNNER ? path.resolve(process.env.IVAC_RUNNER) : path.join(PROJECT_ROOT, "src", "index.js");
 const PANEL_HTML = path.join(PROJECT_ROOT, "src", "panel", "index.html");
-const HOST = "127.0.0.1";
-const PORT = Number(process.env.IVAC_PANEL_PORT || 4370);
+const IS_CONTAINER = existsSync("/.dockerenv") || Boolean(process.env.DOCKER_CONTAINER || process.env.KUBERNETES_SERVICE_HOST);
+const PORT = Number(process.env.IVAC_PANEL_PORT || process.env.PORT || 4370);
+const HOST = process.env.IVAC_PANEL_HOST || process.env.HOST || (IS_CONTAINER || process.env.PORT || process.env.IVAC_ALLOWED_HOSTS ? "0.0.0.0" : "127.0.0.1");
 const DEFAULT_STAGGER_SECONDS = Math.max(0, Number(process.env.IVAC_STAGGER_SECONDS ?? 20));
 const MAX_PDF_BYTES = 500 * 1024;
 const MAX_LOGS = 400;
@@ -949,7 +950,35 @@ async function removeAccount(name) {
 // HTTP
 // ---------------------------------------------------------------------------
 
-const allowedHosts = new Set([`${HOST}:${PORT}`, `localhost:${PORT}`]);
+const EXPLICIT_ALLOWED_HOSTS = (process.env.IVAC_ALLOWED_HOSTS || "")
+  .split(",")
+  .map((s) => s.trim().toLowerCase())
+  .filter(Boolean);
+
+function extractOriginHost(origin) {
+  if (!origin) return "";
+  try {
+    return new URL(origin).host.toLowerCase();
+  } catch {
+    return "";
+  }
+}
+
+function getRequestHost(req) {
+  return String(req.headers["x-forwarded-host"] || req.headers.host || "").split(",")[0].trim().toLowerCase();
+}
+
+function isHostAllowed(hostHeader) {
+  if (!hostHeader) return false;
+  const normalized = hostHeader.toLowerCase();
+  if (EXPLICIT_ALLOWED_HOSTS.length === 0) return true;
+  return (
+    normalized === `127.0.0.1:${PORT}` ||
+    normalized === `localhost:${PORT}` ||
+    EXPLICIT_ALLOWED_HOSTS.includes(normalized) ||
+    EXPLICIT_ALLOWED_HOSTS.includes(normalized.split(":")[0])
+  );
+}
 
 function sendJson(res, status, body) {
   res.writeHead(status, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
@@ -972,16 +1001,17 @@ async function readFormBody(req) {
   for (const [key, value] of Object.entries(req.headers)) {
     if (value !== undefined) headers.set(key, Array.isArray(value) ? value.join(", ") : value);
   }
-  const request = new Request(`http://${HOST}${req.url}`, { method: req.method, headers, body: Readable.toWeb(req), duplex: "half" });
+  const reqHost = getRequestHost(req) || `127.0.0.1:${PORT}`;
+  const request = new Request(`http://${reqHost}${req.url}`, { method: req.method, headers, body: Readable.toWeb(req), duplex: "half" });
   return request.formData();
 }
 
 async function handle(req, res) {
-  // Only this computer, only through the panel's own address.
-  if (!allowedHosts.has(req.headers.host || "")) {
-    return sendJson(res, 403, { ok: false, error: "Open the panel at http://127.0.0.1:" + PORT });
+  const reqHost = getRequestHost(req);
+  if (!isHostAllowed(reqHost)) {
+    return sendJson(res, 403, { ok: false, error: `Open the panel via an allowed host or http://127.0.0.1:${PORT}` });
   }
-  const url = new URL(req.url, `http://${HOST}:${PORT}`);
+  const url = new URL(req.url, `http://${reqHost || `127.0.0.1:${PORT}`}`);
   const parts = url.pathname.split("/").filter(Boolean).map(decodeURIComponent);
 
   if (req.method === "GET" && (url.pathname === "/" || url.pathname === "/index.html")) {
@@ -1025,8 +1055,9 @@ async function handle(req, res) {
 
   // Every change must come from the panel page (blocks other websites).
   if (req.method !== "GET") {
-    const origin = req.headers.origin;
-    if (req.headers["x-ivac-panel"] !== "1" || (origin && !allowedHosts.has(origin.replace(/^https?:\/\//, "")))) {
+    const originHost = extractOriginHost(req.headers.origin);
+    const originAllowed = !originHost || originHost === reqHost || (EXPLICIT_ALLOWED_HOSTS.length > 0 && isHostAllowed(originHost));
+    if (req.headers["x-ivac-panel"] !== "1" || !originAllowed) {
       return sendJson(res, 403, { ok: false, error: "Changes are only accepted from the control panel page." });
     }
   }
@@ -1175,10 +1206,12 @@ const server = http.createServer((req, res) => {
 await loadPanelSettings();
 
 server.listen(PORT, HOST, () => {
-  const address = `http://${HOST}:${PORT}`;
-  console.log(`IVAC control panel (Hybrid System): ${address}  (only reachable from this computer)`);
+  const browserHost = HOST === "0.0.0.0" ? "127.0.0.1" : HOST;
+  const address = `http://${browserHost}:${PORT}`;
+  const scopeNote = HOST === "0.0.0.0" ? `listening on 0.0.0.0:${PORT}` : "only reachable from this computer";
+  console.log(`IVAC control panel (Hybrid System): ${address}  (${scopeNote})`);
   console.log("Keep this window open while bookings run. Press Ctrl+C to stop the panel and all bookings.");
-  if (!process.env.IVAC_PANEL_NO_OPEN) {
+  if (!process.env.IVAC_PANEL_NO_OPEN && !IS_CONTAINER) {
     if (process.platform === "win32") spawn("cmd.exe", ["/c", "start", "", address], { detached: true, stdio: "ignore" }).unref();
     else if (process.platform === "darwin") spawn("open", [address], { detached: true, stdio: "ignore" }).unref();
   }

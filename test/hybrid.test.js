@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { access, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -485,6 +486,96 @@ test("Session Reconciliation: automatically invalidates old session when credent
     assert.equal(await access(sessionFile).then(() => true).catch(() => false), false);
     assert.equal(await access(prefFile).then(() => true).catch(() => false), false);
   } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+function httpCall(port, method, reqPath, headers = {}, body = null) {
+  return new Promise((resolve, reject) => {
+    const req = http.request({ hostname: "127.0.0.1", port, path: reqPath, method, headers }, (res) => {
+      let data = "";
+      res.on("data", (c) => { data += c; });
+      res.on("end", () => {
+        try {
+          resolve({ status: res.statusCode, body: JSON.parse(data) });
+        } catch {
+          resolve({ status: res.statusCode, body: data });
+        }
+      });
+    });
+    req.on("error", reject);
+    if (body) req.write(body);
+    req.end();
+  });
+}
+
+test("panel server supports custom domains, PORT env, X-Forwarded-Host, and CSRF origin protection", async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), "ivac-domain-"));
+  const port = 4392 + Math.floor(Math.random() * 100);
+  const credentials = path.join(dir, "credentials.json");
+  const docs = path.join(dir, "doc_file");
+  await writeFile(credentials, "{}\n");
+
+  const child = spawn(process.execPath, [path.join(ROOT, "src", "server.js")], {
+    env: {
+      ...process.env,
+      PORT: String(port),
+      IVAC_PANEL_HOST: "0.0.0.0",
+      IVAC_CREDENTIALS: credentials,
+      IVAC_DOC_ROOT: docs,
+      IVAC_PANEL_NO_OPEN: "1",
+      IVAC_STAGGER_SECONDS: "0",
+    },
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+
+  try {
+    const deadline = Date.now() + 15_000;
+    while (Date.now() < deadline) {
+      const ok = await httpCall(port, "GET", "/api/state", { Host: "visa.example.com" }).then((r) => r.status === 200).catch(() => false);
+      if (ok) break;
+      await new Promise((r) => setTimeout(r, 100));
+    }
+
+    // 1. GET / serves panel HTML via custom domain
+    const home = await httpCall(port, "GET", "/", { Host: "visa.example.com" });
+    assert.equal(home.status, 200);
+    assert.match(String(home.body), /IVAC Booking Panel/);
+
+    // 2. Same-origin POST via custom domain (with X-Forwarded-Host) succeeds
+    const okPost = await httpCall(
+      port,
+      "POST",
+      "/api/settings",
+      {
+        Host: "internal-container:4370",
+        "X-Forwarded-Host": "visa.example.com",
+        Origin: "https://visa.example.com",
+        "x-ivac-panel": "1",
+        "content-type": "application/json",
+      },
+      JSON.stringify({ staggerSeconds: 5 }),
+    );
+    assert.equal(okPost.status, 200);
+    assert.equal(okPost.body.ok, true);
+
+    // 3. Cross-origin POST from untrusted site is still blocked (403)
+    const evilPost = await httpCall(
+      port,
+      "POST",
+      "/api/settings",
+      {
+        Host: "visa.example.com",
+        Origin: "https://evil.example.net",
+        "x-ivac-panel": "1",
+        "content-type": "application/json",
+      },
+      JSON.stringify({ staggerSeconds: 10 }),
+    );
+    assert.equal(evilPost.status, 403);
+  } finally {
+    child.kill("SIGTERM");
+    await new Promise((r) => child.once("exit", r));
     await rm(dir, { recursive: true, force: true });
   }
 });
