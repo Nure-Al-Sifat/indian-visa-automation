@@ -5,7 +5,7 @@
 // Only this computer can reach it (it listens on 127.0.0.1), and every
 // change must come from the panel page itself (custom header + origin check),
 // because the panel handles passwords.
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { createReadStream, existsSync } from "node:fs";
 import { mkdir, readFile, readdir, rename, stat, writeFile } from "node:fs/promises";
 import http from "node:http";
@@ -28,6 +28,35 @@ const CUSTOM_RUNNER = Boolean(process.env.IVAC_RUNNER);
 const RUNNER_PATH = process.env.IVAC_RUNNER ? path.resolve(process.env.IVAC_RUNNER) : path.join(PROJECT_ROOT, "src", "index.js");
 const PANEL_HTML = path.join(PROJECT_ROOT, "src", "panel", "index.html");
 const IS_CONTAINER = existsSync("/.dockerenv") || Boolean(process.env.DOCKER_CONTAINER || process.env.KUBERNETES_SERVICE_HOST);
+
+let xvfbProcess = null;
+async function startVirtualDisplayIfNeeded() {
+  if (process.platform !== "linux") return false;
+  if (process.env.DISPLAY || process.env.WAYLAND_DISPLAY) return false;
+  if (process.env.IVAC_HEADLESS === "1") return false;
+
+  const which = spawnSync("which", ["Xvfb"], { encoding: "utf8" });
+  const xvfbBin = which.status === 0 ? which.stdout.trim() : existsSync("/usr/bin/Xvfb") ? "/usr/bin/Xvfb" : "";
+  if (!xvfbBin) return false;
+
+  const display = ":99";
+  if (!existsSync("/tmp/.X11-unix/X99")) {
+    xvfbProcess = spawn(xvfbBin, [display, "-screen", "0", "1280x800x24", "-nolisten", "tcp", "-ac"], {
+      stdio: "ignore",
+      detached: false,
+    });
+    xvfbProcess.unref();
+    const deadline = Date.now() + 2_000;
+    while (Date.now() < deadline && !existsSync("/tmp/.X11-unix/X99")) {
+      await new Promise((r) => setTimeout(r, 50));
+    }
+  }
+  process.env.DISPLAY = display;
+  console.log(`Virtual display active for VPS (${display}, 1280x800x24) — Chrome will run in headed mode.`);
+  return true;
+}
+
+await startVirtualDisplayIfNeeded();
 const HAS_NO_DISPLAY = process.platform === "linux" && !process.env.DISPLAY && !process.env.WAYLAND_DISPLAY;
 const PORT = Number(process.env.IVAC_PANEL_PORT || process.env.PORT || 4370);
 const HOST = process.env.IVAC_PANEL_HOST || process.env.HOST || (IS_CONTAINER || process.env.PORT || process.env.IVAC_ALLOWED_HOSTS ? "0.0.0.0" : "127.0.0.1");
@@ -51,7 +80,7 @@ const settings = {
   blockAssets: process.env.IVAC_BLOCK_ASSETS !== "0",
   journalMode: process.env.IVAC_JOURNAL_MODE === "full" ? "full" : "on-demand",
   circuitBreakerEnabled: process.env.IVAC_CIRCUIT_BREAKER !== "0",
-  headless: process.env.IVAC_HEADLESS === "1" || (process.env.IVAC_HEADLESS !== "0" && (IS_CONTAINER || HAS_NO_DISPLAY)),
+  headless: process.env.IVAC_HEADLESS === "1" || (process.env.IVAC_HEADLESS !== "0" && HAS_NO_DISPLAY),
   radarIntervalSeconds: Math.max(3, Number(process.env.IVAC_RADAR_INTERVAL_SECONDS || 10)),
   accountRoles: {},
 };
@@ -1222,6 +1251,9 @@ function shutdown() {
   circuitBreaker.destroy();
   if (queueTimer) clearTimeout(queueTimer);
   for (const [name, runner] of runners) if (isActive(runner)) stopRunner(name);
+  if (xvfbProcess && !xvfbProcess.killed) {
+    try { xvfbProcess.kill("SIGTERM"); } catch {}
+  }
   void browserPool.closeAll().finally(() => {
     setTimeout(() => process.exit(0), 1_500);
   });
