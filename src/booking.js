@@ -2165,7 +2165,7 @@ export function planApplicantUploads(applicants, pageText) {
   };
 }
 
-async function uploadApplicantPdfs(page, prompts, applicants, options = {}) {
+export async function uploadApplicantPdfs(page, prompts, applicants, options = {}) {
   const { autoConfirmApplicants = false } = options;
   lastUploadIssueKeys = [];
   lastUploadIssueText = "";
@@ -2318,15 +2318,14 @@ async function uploadApplicantPdfs(page, prompts, applicants, options = {}) {
   let saveAndContinueBtn = await findConfirmModalSaveButton(page);
 
   if (!saveAndContinueBtn) {
-    // Check if Turnstile is running on the Webfile page
-    await waitForCaptchaIfNeeded(page);
-
-    const confirmButton = await waitForUniqueControlUntilReady(
+    // Only wait on Turnstile if "Confirm All Information is Correct" is not already ready & enabled
+    // (after all PDFs are uploaded, the portal may render an extra Turnstile for the next empty slot).
+    let confirmButton = await waitForUniqueControlUntilReady(
       page,
       ["button"],
       ["Confirm All Information is Correct"],
       "applicant confirmation",
-      15_000,
+      3_000,
     );
     let confirmBtnLocator = confirmButton.found ? confirmButton.locator : null;
     if (!confirmBtnLocator) {
@@ -2340,14 +2339,31 @@ async function uploadApplicantPdfs(page, prompts, applicants, options = {}) {
         }
       }
     }
-    if (!confirmBtnLocator) {
+
+    const confirmReady = confirmBtnLocator && !(await confirmBtnLocator.isDisabled().catch(() => true));
+    if (!confirmReady) {
+      saveAndContinueBtn = await findConfirmModalSaveButton(page);
+      if (!saveAndContinueBtn) {
+        await waitForCaptchaIfNeeded(page);
+        confirmButton = await waitForUniqueControlUntilReady(
+          page,
+          ["button"],
+          ["Confirm All Information is Correct"],
+          "applicant confirmation",
+          15_000,
+        );
+        confirmBtnLocator = confirmButton.found ? confirmButton.locator : confirmBtnLocator;
+      }
+    }
+
+    if (!saveAndContinueBtn && !confirmBtnLocator) {
       // Re-check if Save & Continue appeared while waiting
       saveAndContinueBtn = await findConfirmModalSaveButton(page);
       if (!saveAndContinueBtn) {
         log.warn("Could not uniquely identify the applicant confirmation button. Review the page and confirm manually.");
         return false;
       }
-    } else {
+    } else if (!saveAndContinueBtn) {
       if (!autoConfirmApplicants && !await askYesNo(
         prompts,
         `Confirm the ${applicants.length} applicant Webfiles are correct and continue? This saves the Primary Webfile, which the portal says cannot be deleted or reuploaded.`,

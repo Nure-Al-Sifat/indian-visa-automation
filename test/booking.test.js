@@ -4,7 +4,7 @@ import { mkdtemp, rmdir, unlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { chromium } from "patchright";
-import { confirmMissionAndCentre, detectPortalPage, dismissPortalNotices, fileMatchesPerson, findUrlInObject, handlePaymentPage, isPaymentGatewayUrl, isSuccessNotice, planApplicantUploads, readPortalNotifications, readUploadedPrimaryName, runGuidedBookingFlow, selectCalendarDateAndContinue, sortDocFilePdfs } from "../src/booking.js";
+import { confirmMissionAndCentre, detectPortalPage, dismissPortalNotices, fileMatchesPerson, findUrlInObject, handlePaymentPage, isPaymentGatewayUrl, isSuccessNotice, planApplicantUploads, readPortalNotifications, readUploadedPrimaryName, runGuidedBookingFlow, selectCalendarDateAndContinue, sortDocFilePdfs, uploadApplicantPdfs } from "../src/booking.js";
 
 test("continues from an already signed-in dashboard without waiting for login", async () => {
   const browser = await chromium.launch({ channel: "chrome", headless: true });
@@ -1542,6 +1542,52 @@ test("handlePaymentPage selects DGePay, clicks Continue, and intercepts payment 
     assert.equal(captured, targetGatewayUrl, "intercepted the exact target payment URL");
     // Ensure the browser never loaded the payment gateway
     assert.equal(!page.url().includes("checkout.dgepay.net"), true, "browser did not navigate to payment gateway");
+  } finally {
+    await browser.close();
+  }
+});
+
+test("upload page clicks Confirm All immediately when all PDFs are uploaded even if next empty slot shows unsolved Turnstile", { timeout: 30_000 }, async () => {
+  const browser = await chromium.launch({ channel: "chrome", headless: true });
+  try {
+    const context = await browser.newContext();
+    await context.route("https://mock.ivac.local/**", (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: "text/html",
+        body: `<!doctype html><html><body>
+          <main>
+            <h1>File Upload</h1>
+            <p>Total number of applicants: 2</p>
+            <div>Applicant 1: PRIMARY</div>
+            <div>Applicant 2: COMPANION</div>
+            <div id="cf-turnstile" data-sitekey="mock-sitekey">
+              <input type="hidden" name="cf-turnstile-response" value="" />
+            </div>
+            <button id="confirm" type="button" onclick="window.confirmedAfterUpload = true; document.getElementById('modal').hidden = false;">Confirm All Information is Correct</button>
+            <div id="modal" hidden role="dialog">
+              <p>Please confirm your details</p>
+              <button type="button" onclick="window.savedDetails = true; history.pushState({}, '', '/appointment/appointment-mission'); document.body.innerHTML = '<h1>Select Mission</h1><p>Mission: Dhaka</p>';">Save & Continue</button>
+            </div>
+          </main>
+        </body></html>`,
+      }),
+    );
+    const page = await context.newPage();
+    await page.goto("https://mock.ivac.local/appointment/file-upload");
+
+    const result = await uploadApplicantPdfs(
+      page,
+      null,
+      [
+        { label: "Applicant 1", path: "01 A.pdf" },
+        { label: "Applicant 2", path: "02 B.pdf" },
+      ],
+      { autoConfirmApplicants: true },
+    );
+    assert.equal(result, true);
+    assert.equal(page.url(), "https://mock.ivac.local/appointment/appointment-mission");
+    assert.match(await page.locator("h1").innerText(), /Select Mission/);
   } finally {
     await browser.close();
   }
