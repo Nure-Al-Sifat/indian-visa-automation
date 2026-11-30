@@ -654,6 +654,8 @@ async function main() {
   if (credentials) {
     const number = String(credentials.contactNumber || "");
     await context.addInitScript(({ account, maskedNumber }) => {
+      // Never inject labels or observers inside third-party iframes (e.g. Cloudflare Turnstile)
+      if (window.top !== window.self) return;
       const prefix = `[${account}] `;
       const keepTitle = () => {
         if (document.title && !document.title.startsWith(prefix)) document.title = prefix + document.title.replace(/^\[[^\]]*\]\s*/, "");
@@ -683,6 +685,7 @@ async function main() {
   }
 
   await context.addInitScript(() => {
+    if (window.top !== window.self) return;
     const unblock = () => {
       const allow = (e) => e.stopImmediatePropagation();
       ["copy", "cut", "paste", "contextmenu"].forEach((eventType) => {
