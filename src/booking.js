@@ -1694,16 +1694,19 @@ export async function selectCalendarDateAndContinue(page, { random = Math.random
     const notices = await readPortalNotifications(page);
     const slotsHeld = notices.find((text) => SLOTS_HELD_PATTERN.test(text));
     const tooSoon = notices.find((text) => TRY_LATER_PATTERN.test(text));
+    let nextWaitMs = waitBetweenTries;
     if (tooSoon) {
       waitBetweenTries = Math.min(waitBetweenTries * 2, MAX_RETRY_WAIT_MS);
-      log.warn(`Portal: "${tooSoon}" Waiting ${Math.round(waitBetweenTries / 1000)} seconds before the next try.`);
+      nextWaitMs = waitBetweenTries;
+      log.warn(`Portal: "${tooSoon}" Waiting ${Math.round(nextWaitMs / 1000)} seconds before the next try.`);
     } else if (slotsHeld) {
       shouldSwitchDate = true;
-      log.warn(`Portal: "${slotsHeld}" Switching to another available date (if any) and trying again in ${Math.round(waitBetweenTries / 1000)} seconds.`);
+      nextWaitMs = Math.min(waitBetweenTries, 5_000 + Math.floor(random() * 1_000));
+      log.warn(`Portal: "${slotsHeld}" Switching to another available date (if any) and trying again in ${(nextWaitMs / 1000).toFixed(1)} seconds.`);
     } else if (attempt === 1) {
-      log.warn(`Continue Booking did not move on. The slot booking period may not be open yet (the portal's guide said 05:00 PM). Trying again every ${Math.round(waitBetweenTries / 1000)} seconds; press Ctrl+C to stop.`);
+      log.warn(`Continue Booking did not move on. The slot booking period may not be open yet (the portal's guide said 05:00 PM). Trying again every ${Math.round(nextWaitMs / 1000)} seconds; press Ctrl+C to stop.`);
     }
-    await page.waitForTimeout(waitBetweenTries).catch(() => {});
+    await page.waitForTimeout(nextWaitMs).catch(() => {});
   }
   log.warn("Continue Booking never moved on to the next page. Guided booking stopped for review.");
   return null;
