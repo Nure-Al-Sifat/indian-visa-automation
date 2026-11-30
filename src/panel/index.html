@@ -1295,7 +1295,7 @@
   .peek-captcha-label {
     position: absolute;
     z-index: 2;
-    transform: translate(-50%, -100%);
+    transform: translateY(-100%);
     padding: 5px 9px;
     border-radius: 6px;
     background: #dc2626;
@@ -1307,7 +1307,7 @@
   .peek-captcha-label::after {
     content: "";
     position: absolute;
-    left: calc(50% - 6px);
+    left: var(--arrow-x, 10px);
     bottom: -7px;
     border-left: 6px solid transparent;
     border-right: 6px solid transparent;
@@ -2885,8 +2885,8 @@
     layer.replaceChildren();
     if (!peekViewport || !peekCaptchaBoxes.length) {
       $("#peekInteractionStatus").textContent = peekManualClickEnabled
-        ? "Click Mode is on. No recognized CAPTCHA widget was found; you can still choose a screenshot point manually."
-        : "No recognized CAPTCHA widget in this screenshot. Refresh if a challenge appears.";
+        ? "Click Mode is on. No recognized CAPTCHA checkbox was found; you can still choose a screenshot point manually."
+        : "No recognized CAPTCHA checkbox in this screenshot. Refresh if a challenge appears.";
       return;
     }
     for (const box of peekCaptchaBoxes) {
@@ -2900,15 +2900,17 @@
 
       const label = document.createElement("div");
       label.className = "peek-captcha-label";
-      label.textContent = "CAPTCHA HERE ↓";
-      const centerX = Math.min(peekViewport.width - 70, Math.max(70, box.x + box.width / 2));
-      label.style.left = `${(centerX / peekViewport.width) * 100}%`;
+      label.textContent = "CAPTCHA HERE";
+      const labelX = Math.max(0, Math.min(peekViewport.width - 120, box.x - 6));
+      const arrowX = Math.max(10, Math.min(110, box.x + box.width / 2 - labelX));
+      label.style.left = `${(labelX / peekViewport.width) * 100}%`;
+      label.style.setProperty("--arrow-x", `${arrowX - 6}px`);
       label.style.top = `${(box.y / peekViewport.height) * 100}%`;
       layer.appendChild(label);
     }
     $("#peekInteractionStatus").textContent = peekManualClickEnabled
-      ? "Red marker shows a recognized CAPTCHA widget. Click Mode is on; complete the challenge yourself."
-      : "Red marker shows a recognized CAPTCHA widget. Complete the challenge yourself.";
+      ? "Red square points to the CAPTCHA checkbox. Click Mode is on; complete the challenge yourself."
+      : "Red square points to the CAPTCHA checkbox. Complete the challenge yourself.";
   }
   function playChime() {
     try {

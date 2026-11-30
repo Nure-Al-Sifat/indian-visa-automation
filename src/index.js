@@ -744,45 +744,50 @@ async function main() {
   };
 
   const findCaptchaBoxes = async (target, viewport) => {
-    const selectors = [
-      "iframe[src*='challenges.cloudflare.com']",
-      "iframe[title*='Cloudflare']",
-      "iframe[src*='recaptcha']",
-      "iframe[title*='reCAPTCHA']",
-      "iframe[src*='hcaptcha']",
-      "iframe[title*='hCaptcha']",
-      ".cf-turnstile",
-      ".g-recaptcha",
-      ".h-captcha",
-      "[data-sitekey]",
+    const providerPattern = /challenges\.cloudflare\.com|recaptcha|hcaptcha/i;
+    const checkboxSelectors = [
+      "input[type='checkbox']",
+      "[role='checkbox']",
+      "#recaptcha-anchor",
+      ".ctp-checkbox-label",
+      ".rc-anchor-checkbox",
     ];
-    const matches = [];
-    for (const selector of selectors) {
-      const locator = target.locator(selector);
-      const count = Math.min(await locator.count().catch(() => 0), 8);
-      for (let i = 0; i < count; i++) {
-        const item = locator.nth(i);
-        if (!(await item.isVisible().catch(() => false))) continue;
-        const box = await item.boundingBox().catch(() => null);
-        if (!box || box.width < 24 || box.height < 20) continue;
-        const x = Math.max(0, Math.min(viewport.width, box.x));
-        const y = Math.max(0, Math.min(viewport.height, box.y));
-        const width = Math.max(0, Math.min(viewport.width - x, box.width));
-        const height = Math.max(0, Math.min(viewport.height - y, box.height));
-        if (width >= 24 && height >= 20) matches.push({ x, y, width, height });
+    const clampPoint = (box) => {
+      const x = Math.max(0, Math.min(viewport.width - 1, box.x));
+      const y = Math.max(0, Math.min(viewport.height - 1, box.y));
+      return {
+        x,
+        y,
+        width: Math.max(1, Math.min(viewport.width - x, box.width)),
+        height: Math.max(1, Math.min(viewport.height - y, box.height)),
+      };
+    };
+
+    for (const frame of target.frames()) {
+      if (frame === target.mainFrame() || !providerPattern.test(frame.url())) continue;
+      for (const selector of checkboxSelectors) {
+        const locator = frame.locator(selector);
+        const count = Math.min(await locator.count().catch(() => 0), 8);
+        for (let i = 0; i < count; i++) {
+          const item = locator.nth(i);
+          if (!(await item.isVisible().catch(() => false))) continue;
+          const box = await item.boundingBox().catch(() => null);
+          if (!box || box.width < 12 || box.height < 12 || box.width > 64 || box.height > 64) continue;
+          return [clampPoint(box)];
+        }
+      }
+
+      // Some challenge frames expose the instruction text but not the checkbox node.
+      // For the standard left-checkbox layout, mark only the small square beside that text.
+      const verifyText = frame.getByText(/verify you are human/i).first();
+      if (await verifyText.isVisible().catch(() => false)) {
+        const textBox = await verifyText.boundingBox().catch(() => null);
+        if (textBox && textBox.x >= 20 && textBox.y >= 0) {
+          return [clampPoint({ x: textBox.x - 26, y: textBox.y - 4, width: 20, height: 20 })];
+        }
       }
     }
-    matches.sort((a, b) => a.width * a.height - b.width * b.height);
-    const unique = [];
-    for (const box of matches) {
-      const overlaps = unique.some((other) =>
-        Math.abs(box.x - other.x) < 8 && Math.abs(box.y - other.y) < 8 &&
-        Math.abs(box.width - other.width) < 16 && Math.abs(box.height - other.height) < 16,
-      );
-      if (!overlaps) unique.push(box);
-      if (unique.length >= 3) break;
-    }
-    return unique;
+    return [];
   };
 
   onPanelPeek(async () => {
