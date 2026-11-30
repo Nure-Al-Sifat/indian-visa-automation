@@ -1862,6 +1862,7 @@
     <div class="peek-controls" aria-label="Manual browser controls">
       <div class="peek-control-row">
         <button type="button" class="sm" id="peekClickModeBtn" aria-pressed="false">Enable Click Mode</button>
+        <button type="button" class="sm primary" id="peekCaptchaDoneBtn" hidden>Done</button>
         <span class="peek-control-hint">When enabled, click the screenshot to send one manual click to the same position in this account's browser.</span>
       </div>
       <div class="peek-control-row">
@@ -2756,6 +2757,16 @@
       banner.className = "banner warn";
       $(".banner-text", banner).textContent = `Booking process stopped with an error (exit code ${a.exitCode}).`;
       bannerBtn.hidden = false;
+    } else if (a.active && isWaitingForCloudflare(a)) {
+      banner.hidden = false;
+      banner.className = "banner warn";
+      $(".banner-text", banner).textContent = "⏳ Cloudflare / CAPTCHA check is waiting in browser.";
+      bannerBtn.hidden = false;
+      bannerBtn.textContent = "Done";
+      bannerBtn.onclick = (e) => {
+        e.stopPropagation();
+        onCaptchaDoneClicked(name);
+      };
     } else {
       banner.hidden = true;
     }
@@ -2870,6 +2881,28 @@
     $("#peekKeySelect").disabled = !ready;
     $("#peekKeyBtn").disabled = !ready;
   }
+  function onCaptchaDoneClicked(accountName) {
+    // Placeholder handler for Cloudflare/CAPTCHA Done action (future logic can be added here).
+    toast(`Done clicked for ${accountName || "account"}.`, "ok", 2500);
+  }
+
+  function isWaitingForCloudflare(a) {
+    const stepText = `${a.step || ""} ${a.detail || ""}`;
+    if (/cloudflare|captcha|turnstile/i.test(stepText)) return true;
+    const list = logs.get(a.name) || [];
+    for (let i = list.length - 1; i >= Math.max(0, list.length - 5); i -= 1) {
+      const entry = list[i];
+      const txt = entry?.text || "";
+      if (/verified by portal|sign in|otp|webfile|time-slot|payment/i.test(txt) && !/complete cloudflare|cloudflare check scrolled/i.test(txt)) {
+        return false;
+      }
+      if (/complete cloudflare|cloudflare check scrolled|waiting for cloudflare/i.test(txt)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   function setPeekClickMode(enabled) {
     peekManualClickEnabled = Boolean(enabled);
     const button = $("#peekClickModeBtn");
@@ -2883,12 +2916,15 @@
   function renderCaptchaMarkers() {
     const layer = $("#peekCaptchaMarkers");
     layer.replaceChildren();
+    const doneBtn = $("#peekCaptchaDoneBtn");
     if (!peekViewport || !peekCaptchaBoxes.length) {
+      if (doneBtn) doneBtn.hidden = true;
       $("#peekInteractionStatus").textContent = peekManualClickEnabled
         ? "Click Mode is on. No recognized CAPTCHA checkbox was found; you can still choose a screenshot point manually."
         : "No recognized CAPTCHA checkbox in this screenshot. Refresh if a challenge appears.";
       return;
     }
+    if (doneBtn) doneBtn.hidden = false;
     for (const box of peekCaptchaBoxes) {
       const marker = document.createElement("div");
       marker.className = "peek-captcha-marker";
@@ -3040,6 +3076,7 @@
   }
 
   $("#peekClickModeBtn").onclick = () => setPeekClickMode(!peekManualClickEnabled);
+  $("#peekCaptchaDoneBtn").onclick = () => onCaptchaDoneClicked(peekAccountName);
   $("#peekImg").addEventListener("click", (event) => {
     if (!peekManualClickEnabled || !peekViewport || peekInteractionBusy) return;
     const rect = event.currentTarget.getBoundingClientRect();
