@@ -34,7 +34,17 @@ export const LIGHTWEIGHT_CHROME_ARGS = [
   "--disable-default-apps",
   "--disable-translate",
   "--mute-audio",
-  ...(IS_CONTAINER || IS_ROOT_LINUX ? ["--no-sandbox", "--disable-setuid-sandbox", "--disable-dev-shm-usage"] : []),
+  ...(IS_CONTAINER || IS_ROOT_LINUX
+    ? [
+        "--no-sandbox",
+        "--disable-setuid-sandbox",
+        "--disable-dev-shm-usage",
+        "--use-gl=angle",
+        "--use-angle=swiftshader",
+        "--enable-webgl",
+        "--ignore-gpu-blocklist",
+      ]
+    : []),
 ];
 
 export function shouldBlockRequest(resourceType, url) {

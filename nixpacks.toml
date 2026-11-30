@@ -3,7 +3,7 @@ nixPkgs = ["nodejs_20"]
 
 [phases.install]
 cmds = [
-  "(command -v Xvfb && command -v x11vnc && [ -d /usr/share/novnc ]) || (apt-get update && apt-get install -y --no-install-recommends xvfb x11vnc novnc && rm -rf /var/lib/apt/lists/*)",
+  "(command -v Xvfb && command -v x11vnc && command -v fluxbox && command -v dbus-daemon && [ -d /usr/share/novnc ]) || (apt-get update && apt-get install -y --no-install-recommends xvfb x11vnc novnc fluxbox dbus fontconfig fonts-liberation fonts-dejavu-core fonts-noto-core fonts-noto-color-emoji && fc-cache -f && rm -rf /var/lib/apt/lists/*)",
   "npm ci --omit=dev",
   "npx patchright install --with-deps chrome || npx patchright install --with-deps chromium"
 ]

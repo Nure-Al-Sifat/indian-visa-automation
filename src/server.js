@@ -34,6 +34,7 @@ const IS_CONTAINER = existsSync("/.dockerenv") || Boolean(process.env.DOCKER_CON
 const VNC_PORT = Number(process.env.IVAC_VNC_PORT || 5900);
 const NOVNC_DIR = process.env.IVAC_NOVNC_DIR ? path.resolve(process.env.IVAC_NOVNC_DIR) : "/usr/share/novnc";
 let xvfbProcess = null;
+let fluxboxProcess = null;
 let x11vncProcess = null;
 let vncEnabled = false;
 async function startVirtualDisplayIfNeeded() {
@@ -44,6 +45,16 @@ async function startVirtualDisplayIfNeeded() {
   const which = spawnSync("which", ["Xvfb"], { encoding: "utf8" });
   const xvfbBin = which.status === 0 ? which.stdout.trim() : existsSync("/usr/bin/Xvfb") ? "/usr/bin/Xvfb" : "";
   if (!xvfbBin) return false;
+
+  // Start system DBus if missing so Chrome doesn't log dbus socket errors
+  if (!existsSync("/run/dbus/system_bus_socket")) {
+    const dbusWhich = spawnSync("which", ["dbus-daemon"], { encoding: "utf8" });
+    const dbusBin = dbusWhich.status === 0 ? dbusWhich.stdout.trim() : existsSync("/usr/bin/dbus-daemon") ? "/usr/bin/dbus-daemon" : "";
+    if (dbusBin) {
+      await mkdir("/run/dbus", { recursive: true }).catch(() => {});
+      spawnSync(dbusBin, ["--system", "--fork"], { stdio: "ignore" });
+    }
+  }
 
   const display = ":99";
   if (!existsSync("/tmp/.X11-unix/X99")) {
@@ -59,6 +70,18 @@ async function startVirtualDisplayIfNeeded() {
   }
   process.env.DISPLAY = display;
   console.log(`Virtual display active for VPS (${display}, 1280x800x24) — Chrome will run in headed mode.`);
+
+  // Start lightweight window manager (fluxbox) so Chrome gets proper desktop window geometry & focus
+  const wmWhich = spawnSync("which", ["fluxbox"], { encoding: "utf8" });
+  const wmBin = wmWhich.status === 0 ? wmWhich.stdout.trim() : existsSync("/usr/bin/fluxbox") ? "/usr/bin/fluxbox" : "";
+  if (wmBin) {
+    fluxboxProcess = spawn(wmBin, [], {
+      env: { ...process.env, DISPLAY: display },
+      stdio: "ignore",
+      detached: false,
+    });
+    fluxboxProcess.unref();
+  }
 
   const vncWhich = spawnSync("which", ["x11vnc"], { encoding: "utf8" });
   const vncBin = vncWhich.status === 0 ? vncWhich.stdout.trim() : existsSync("/usr/bin/x11vnc") ? "/usr/bin/x11vnc" : "";
@@ -1413,6 +1436,9 @@ function shutdown() {
   for (const [name, runner] of runners) if (isActive(runner)) stopRunner(name);
   if (x11vncProcess && !x11vncProcess.killed) {
     try { x11vncProcess.kill("SIGTERM"); } catch {}
+  }
+  if (fluxboxProcess && !fluxboxProcess.killed) {
+    try { fluxboxProcess.kill("SIGTERM"); } catch {}
   }
   if (xvfbProcess && !xvfbProcess.killed) {
     try { xvfbProcess.kill("SIGTERM"); } catch {}

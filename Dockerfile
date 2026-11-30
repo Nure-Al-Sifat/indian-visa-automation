@@ -2,9 +2,12 @@ FROM node:20-bookworm-slim
 
 WORKDIR /app
 
-# Install production dependencies, Xvfb virtual display, and Google Chrome/Chromium
+# Install production dependencies, Xvfb + Fluxbox + DBus + Desktop Fonts + VNC, and Chrome/Chromium
 COPY package.json package-lock.json ./
-RUN apt-get update && apt-get install -y --no-install-recommends xvfb x11vnc novnc && rm -rf /var/lib/apt/lists/* \
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      xvfb x11vnc novnc fluxbox dbus \
+      fontconfig fonts-liberation fonts-dejavu-core fonts-noto-core fonts-noto-color-emoji \
+    && fc-cache -f && rm -rf /var/lib/apt/lists/* \
     && npm ci --omit=dev \
     && (npx patchright install --with-deps chrome || npx patchright install --with-deps chromium)
 
