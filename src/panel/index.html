@@ -2871,6 +2871,7 @@
   let peekAccountName = null;
   let peekViewport = null;
   let peekCaptchaBoxes = [];
+  const lastCaptchaBoxesByAccount = new Map();
   let peekManualClickEnabled = false;
   let peekInteractionBusy = false;
   function updatePeekControls() {
@@ -2881,9 +2882,33 @@
     $("#peekKeySelect").disabled = !ready;
     $("#peekKeyBtn").disabled = !ready;
   }
-  function onCaptchaDoneClicked(accountName) {
-    // Placeholder handler for Cloudflare/CAPTCHA Done action (future logic can be added here).
-    toast(`Done clicked for ${accountName || "account"}.`, "ok", 2500);
+  async function onCaptchaDoneClicked(accountName) {
+    let boxes = (peekAccountName === accountName && peekCaptchaBoxes.length)
+      ? peekCaptchaBoxes
+      : (lastCaptchaBoxesByAccount.get(accountName) || []);
+
+    if (!boxes.length && accountName) {
+      try {
+        const res = await api("POST", `/api/accounts/${encodeURIComponent(accountName)}/peek`);
+        boxes = Array.isArray(res.captchaBoxes) ? res.captchaBoxes : [];
+        lastCaptchaBoxesByAccount.set(accountName, boxes);
+      } catch {}
+    }
+
+    if (boxes.length) {
+      const coords = boxes.map((b, idx) => {
+        const x = Math.round(b.x);
+        const y = Math.round(b.y);
+        const w = Math.round(b.width);
+        const h = Math.round(b.height);
+        const cx = Math.round(b.x + b.width / 2);
+        const cy = Math.round(b.y + b.height / 2);
+        return `${boxes.length > 1 ? `#${idx + 1} ` : ""}x=${x}, y=${y}, w=${w}, h=${h} (center: ${cx}, ${cy})`;
+      }).join(" | ");
+      toast(`Done (${accountName || "account"}) — CAPTCHA Square: ${coords}`, "ok", 6000);
+    } else {
+      toast(`Done (${accountName || "account"}) — No CAPTCHA square coordinate detected.`, "warn", 3500);
+    }
   }
 
   function isWaitingForCloudflare(a) {
@@ -2998,6 +3023,7 @@
       }
       peekViewport = { width: Number(res.viewport.width), height: Number(res.viewport.height) };
       peekCaptchaBoxes = Array.isArray(res.captchaBoxes) ? res.captchaBoxes : [];
+      lastCaptchaBoxesByAccount.set(name, peekCaptchaBoxes);
       const img = $("#peekImg");
       img.src = res.image;
       $("#peekImageStage").hidden = false;
@@ -3115,6 +3141,7 @@
         peekViewport = { width: Number(res.viewport.width), height: Number(res.viewport.height) };
       }
       peekCaptchaBoxes = Array.isArray(res.captchaBoxes) ? res.captchaBoxes : [];
+      lastCaptchaBoxesByAccount.set(name, peekCaptchaBoxes);
       $("#peekImg").src = res.image;
       $("#peekImageStage").hidden = false;
       $("#peekStatus").hidden = true;
