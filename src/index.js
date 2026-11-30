@@ -611,7 +611,7 @@ async function main() {
   }
 
   const pooledWs = (process.env.IVAC_BROWSER_WS || "").trim();
-  const blockAssets = process.env.IVAC_BLOCK_ASSETS !== "0";
+  const blockAssets = process.env.IVAC_BLOCK_ASSETS === "1";
   const journalMode = process.env.IVAC_JOURNAL_MODE || "on-demand";
   let pooledBrowser = null;
   let context;

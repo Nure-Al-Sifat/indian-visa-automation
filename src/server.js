@@ -77,7 +77,7 @@ const settings = {
   staggerSeconds: DEFAULT_STAGGER_SECONDS,
   poolMode: process.env.IVAC_POOL_MODE !== "0",
   maxContextsPerBrowser: Math.max(1, Number(process.env.IVAC_MAX_CONTEXTS_PER_BROWSER || 10)),
-  blockAssets: process.env.IVAC_BLOCK_ASSETS !== "0",
+  blockAssets: process.env.IVAC_BLOCK_ASSETS === "1",
   journalMode: process.env.IVAC_JOURNAL_MODE === "full" ? "full" : "on-demand",
   circuitBreakerEnabled: process.env.IVAC_CIRCUIT_BREAKER !== "0",
   headless: process.env.IVAC_HEADLESS === "1" || (process.env.IVAC_HEADLESS !== "0" && HAS_NO_DISPLAY),
