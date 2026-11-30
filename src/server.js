@@ -6,9 +6,11 @@
 // change must come from the panel page itself (custom header + origin check),
 // because the panel handles passwords.
 import { spawn, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { createReadStream, existsSync } from "node:fs";
 import { mkdir, readFile, readdir, rename, stat, writeFile } from "node:fs/promises";
 import http from "node:http";
+import net from "node:net";
 import path from "node:path";
 import { Readable } from "node:stream";
 import { fileURLToPath } from "node:url";
@@ -29,7 +31,11 @@ const RUNNER_PATH = process.env.IVAC_RUNNER ? path.resolve(process.env.IVAC_RUNN
 const PANEL_HTML = path.join(PROJECT_ROOT, "src", "panel", "index.html");
 const IS_CONTAINER = existsSync("/.dockerenv") || Boolean(process.env.DOCKER_CONTAINER || process.env.KUBERNETES_SERVICE_HOST);
 
+const VNC_PORT = Number(process.env.IVAC_VNC_PORT || 5900);
+const NOVNC_DIR = process.env.IVAC_NOVNC_DIR ? path.resolve(process.env.IVAC_NOVNC_DIR) : "/usr/share/novnc";
 let xvfbProcess = null;
+let x11vncProcess = null;
+let vncEnabled = false;
 async function startVirtualDisplayIfNeeded() {
   if (process.platform !== "linux") return false;
   if (process.env.DISPLAY || process.env.WAYLAND_DISPLAY) return false;
@@ -53,6 +59,19 @@ async function startVirtualDisplayIfNeeded() {
   }
   process.env.DISPLAY = display;
   console.log(`Virtual display active for VPS (${display}, 1280x800x24) — Chrome will run in headed mode.`);
+
+  const vncWhich = spawnSync("which", ["x11vnc"], { encoding: "utf8" });
+  const vncBin = vncWhich.status === 0 ? vncWhich.stdout.trim() : existsSync("/usr/bin/x11vnc") ? "/usr/bin/x11vnc" : "";
+  if (vncBin) {
+    x11vncProcess = spawn(
+      vncBin,
+      ["-display", display, "-forever", "-shared", "-nopw", "-rfbport", String(VNC_PORT), "-listen", "127.0.0.1", "-quiet"],
+      { stdio: "ignore", detached: false },
+    );
+    x11vncProcess.unref();
+    vncEnabled = existsSync(NOVNC_DIR);
+    console.log(`Interactive VNC server active on 127.0.0.1:${VNC_PORT} (noVNC web UI: ${vncEnabled ? "ready" : "not found"}).`);
+  }
   return true;
 }
 
@@ -751,6 +770,7 @@ function systemStatus() {
     radar: getRadarSummary(),
     runningCount: runningCount(),
     queuedCount: launchQueue.length,
+    vncAvailable: Boolean(vncEnabled),
   };
 }
 
@@ -1048,6 +1068,29 @@ async function handle(req, res) {
     res.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" });
     return createReadStream(PANEL_HTML).pipe(res);
   }
+  if (req.method === "GET" && (url.pathname === "/novnc" || url.pathname.startsWith("/novnc/"))) {
+    if (!existsSync(NOVNC_DIR)) {
+      return sendJson(res, 404, { ok: false, error: "noVNC is not installed on this machine." });
+    }
+    const rel = url.pathname === "/novnc" || url.pathname === "/novnc/" ? "vnc.html" : url.pathname.slice("/novnc/".length);
+    const target = path.resolve(NOVNC_DIR, rel);
+    if (!target.startsWith(path.resolve(NOVNC_DIR))) {
+      return sendJson(res, 403, { ok: false, error: "Forbidden." });
+    }
+    const info = await stat(target).catch(() => null);
+    if (!info || !info.isFile()) return sendJson(res, 404, { ok: false, error: "Not found." });
+    const ext = path.extname(target).toLowerCase();
+    const mime =
+      ext === ".html" ? "text/html; charset=utf-8" :
+      ext === ".js" || ext === ".mjs" ? "application/javascript; charset=utf-8" :
+      ext === ".css" ? "text/css; charset=utf-8" :
+      ext === ".svg" ? "image/svg+xml" :
+      ext === ".png" ? "image/png" :
+      ext === ".ico" ? "image/x-icon" :
+      "application/octet-stream";
+    res.writeHead(200, { "content-type": mime, "cache-control": "no-cache" });
+    return createReadStream(target).pipe(res);
+  }
   if (req.method === "GET" && url.pathname === "/api/state") {
     return sendJson(res, 200, {
       ok: true,
@@ -1233,6 +1276,123 @@ const server = http.createServer((req, res) => {
   });
 });
 
+function encodeWsFrame(opcode, payload) {
+  const len = payload.length;
+  let header;
+  if (len < 126) {
+    header = Buffer.allocUnsafe(2);
+    header[0] = 0x80 | opcode;
+    header[1] = len;
+  } else if (len < 65536) {
+    header = Buffer.allocUnsafe(4);
+    header[0] = 0x80 | opcode;
+    header[1] = 126;
+    header.writeUInt16BE(len, 2);
+  } else {
+    header = Buffer.allocUnsafe(10);
+    header[0] = 0x80 | opcode;
+    header[1] = 127;
+    header.writeBigUInt64BE(BigInt(len), 2);
+  }
+  return Buffer.concat([header, payload]);
+}
+
+server.on("upgrade", (req, socket, head) => {
+  const reqHost = getRequestHost(req);
+  const urlPath = (req.url || "").split("?")[0];
+  if (urlPath !== "/websockify" || !isHostAllowed(reqHost)) {
+    socket.destroy();
+    return;
+  }
+  const key = req.headers["sec-websocket-key"];
+  if (!key) {
+    socket.destroy();
+    return;
+  }
+  const accept = createHash("sha1").update(`${key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`).digest("base64");
+  const protoHeader = req.headers["sec-websocket-protocol"] || "";
+  const protocols = protoHeader.split(",").map((p) => p.trim()).filter(Boolean);
+  const selectedProto = protocols.includes("binary") ? "binary" : protocols[0] || "";
+
+  const tcp = net.createConnection({ host: "127.0.0.1", port: VNC_PORT });
+  let closed = false;
+  const cleanup = () => {
+    if (closed) return;
+    closed = true;
+    if (!socket.destroyed) socket.destroy();
+    if (!tcp.destroyed) tcp.destroy();
+  };
+
+  tcp.on("connect", () => {
+    const headers = [
+      "HTTP/1.1 101 Switching Protocols",
+      "Upgrade: websocket",
+      "Connection: Upgrade",
+      `Sec-WebSocket-Accept: ${accept}`,
+      ...(selectedProto ? [`Sec-WebSocket-Protocol: ${selectedProto}`] : []),
+      "",
+      "",
+    ];
+    socket.write(headers.join("\r\n"));
+    if (head && head.length) onWsData(head);
+  });
+
+  tcp.on("data", (chunk) => {
+    if (!socket.destroyed) socket.write(encodeWsFrame(0x02, chunk));
+  });
+  tcp.on("error", cleanup);
+  tcp.on("close", cleanup);
+
+  let buf = Buffer.alloc(0);
+  function onWsData(chunk) {
+    buf = Buffer.concat([buf, chunk]);
+    while (buf.length >= 2) {
+      const b0 = buf[0];
+      const b1 = buf[1];
+      const opcode = b0 & 0x0f;
+      const masked = Boolean(b1 & 0x80);
+      let len = b1 & 0x7f;
+      let offset = 2;
+      if (len === 126) {
+        if (buf.length < 4) return;
+        len = buf.readUInt16BE(2);
+        offset = 4;
+      } else if (len === 127) {
+        if (buf.length < 10) return;
+        len = Number(buf.readBigUInt64BE(2));
+        offset = 10;
+      }
+      const maskLen = masked ? 4 : 0;
+      if (buf.length < offset + maskLen + len) return;
+
+      let payload = buf.subarray(offset + maskLen, offset + maskLen + len);
+      if (masked) {
+        const mask = buf.subarray(offset, offset + 4);
+        const unmasked = Buffer.allocUnsafe(len);
+        for (let i = 0; i < len; i += 1) unmasked[i] = payload[i] ^ mask[i % 4];
+        payload = unmasked;
+      }
+      buf = buf.subarray(offset + maskLen + len);
+
+      if (opcode === 0x08) {
+        cleanup();
+        return;
+      }
+      if (opcode === 0x09) {
+        if (!socket.destroyed) socket.write(encodeWsFrame(0x0a, payload));
+        continue;
+      }
+      if ((opcode === 0x02 || opcode === 0x01 || opcode === 0x00) && !tcp.destroyed) {
+        tcp.write(payload);
+      }
+    }
+  }
+
+  socket.on("data", onWsData);
+  socket.on("error", cleanup);
+  socket.on("close", cleanup);
+});
+
 await loadPanelSettings();
 
 server.listen(PORT, HOST, () => {
@@ -1251,6 +1411,9 @@ function shutdown() {
   circuitBreaker.destroy();
   if (queueTimer) clearTimeout(queueTimer);
   for (const [name, runner] of runners) if (isActive(runner)) stopRunner(name);
+  if (x11vncProcess && !x11vncProcess.killed) {
+    try { x11vncProcess.kill("SIGTERM"); } catch {}
+  }
   if (xvfbProcess && !xvfbProcess.killed) {
     try { xvfbProcess.kill("SIGTERM"); } catch {}
   }

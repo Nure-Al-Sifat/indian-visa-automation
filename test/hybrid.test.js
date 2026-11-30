@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { access, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import http from "node:http";
+import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -576,6 +577,78 @@ test("panel server supports custom domains, PORT env, X-Forwarded-Host, and CSRF
   } finally {
     child.kill("SIGTERM");
     await new Promise((r) => child.once("exit", r));
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("panel server serves noVNC static files and proxies /websockify binary frames to VNC TCP", async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), "ivac-vnc-"));
+  const novncDir = path.join(dir, "novnc");
+  await mkdir(novncDir, { recursive: true });
+  await writeFile(path.join(novncDir, "vnc.html"), "<html><title>noVNC Mock</title></html>");
+
+  const credentials = path.join(dir, "credentials.json");
+  await writeFile(credentials, "{}\n");
+
+  // Mock VNC TCP server
+  const mockVnc = net.createServer((sock) => {
+    sock.on("error", () => {});
+    sock.write(Buffer.from("RFB 003.008\n"));
+    sock.on("data", (d) => sock.write(Buffer.concat([Buffer.from("ECHO:"), d])));
+  });
+  await new Promise((r) => mockVnc.listen(0, "127.0.0.1", r));
+  const vncPort = mockVnc.address().port;
+  const port = 4592 + Math.floor(Math.random() * 100);
+
+  const child = spawn(process.execPath, [path.join(ROOT, "src", "server.js")], {
+    env: {
+      ...process.env,
+      IVAC_PANEL_PORT: String(port),
+      IVAC_VNC_PORT: String(vncPort),
+      IVAC_NOVNC_DIR: novncDir,
+      IVAC_CREDENTIALS: credentials,
+      IVAC_DOC_ROOT: path.join(dir, "doc_file"),
+      IVAC_PANEL_NO_OPEN: "1",
+      IVAC_STAGGER_SECONDS: "0",
+    },
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+
+  try {
+    const deadline = Date.now() + 15_000;
+    while (Date.now() < deadline) {
+      const ok = await httpCall(port, "GET", "/api/state", { Host: `127.0.0.1:${port}` }).then((r) => r.status === 200).catch(() => false);
+      if (ok) break;
+      await new Promise((r) => setTimeout(r, 100));
+    }
+
+    const vncHtml = await httpCall(port, "GET", "/novnc/vnc.html", { Host: `127.0.0.1:${port}` });
+    assert.equal(vncHtml.status, 200);
+    assert.match(String(vncHtml.body), /noVNC Mock/);
+
+    // Test WebSocket upgrade + binary relay over /websockify
+    const ws = new WebSocket(`ws://127.0.0.1:${port}/websockify`, ["binary"]);
+    const messages = [];
+    await new Promise((resolve, reject) => {
+      const t = setTimeout(() => reject(new Error("WebSocket relay timeout")), 5_000);
+      ws.onmessage = async (evt) => {
+        const text = Buffer.from(await evt.data.arrayBuffer()).toString("utf8");
+        messages.push(text);
+        if (messages.length === 1) ws.send(Buffer.from("HELLO"));
+        if (messages.length >= 2) {
+          clearTimeout(t);
+          resolve();
+        }
+      };
+      ws.onerror = (err) => { clearTimeout(t); reject(err); };
+    });
+    ws.close();
+    assert.equal(messages[0], "RFB 003.008\n");
+    assert.equal(messages[1], "ECHO:HELLO");
+  } finally {
+    child.kill("SIGTERM");
+    await new Promise((r) => child.once("exit", r));
+    await new Promise((r) => mockVnc.close(r));
     await rm(dir, { recursive: true, force: true });
   }
 });

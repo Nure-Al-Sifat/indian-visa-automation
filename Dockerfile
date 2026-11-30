@@ -4,7 +4,7 @@ WORKDIR /app
 
 # Install production dependencies, Xvfb virtual display, and Google Chrome/Chromium
 COPY package.json package-lock.json ./
-RUN apt-get update && apt-get install -y --no-install-recommends xvfb && rm -rf /var/lib/apt/lists/* \
+RUN apt-get update && apt-get install -y --no-install-recommends xvfb x11vnc novnc && rm -rf /var/lib/apt/lists/* \
     && npm ci --omit=dev \
     && (npx patchright install --with-deps chrome || npx patchright install --with-deps chromium)
 

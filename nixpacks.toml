@@ -3,7 +3,7 @@ nixPkgs = ["nodejs_20"]
 
 [phases.install]
 cmds = [
-  "command -v Xvfb || (apt-get update && apt-get install -y --no-install-recommends xvfb && rm -rf /var/lib/apt/lists/*)",
+  "(command -v Xvfb && command -v x11vnc && [ -d /usr/share/novnc ]) || (apt-get update && apt-get install -y --no-install-recommends xvfb x11vnc novnc && rm -rf /var/lib/apt/lists/*)",
   "npm ci --omit=dev",
   "npx patchright install --with-deps chrome || npx patchright install --with-deps chromium"
 ]

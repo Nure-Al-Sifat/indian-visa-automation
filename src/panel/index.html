@@ -1315,6 +1315,9 @@
       <span class="dot" id="connDot"></span>
       <span id="connText">Connecting…</span>
     </span>
+    <button type="button" class="sm" id="liveVncBtn" hidden title="Open interactive remote browser screen (noVNC) to view or click Cloudflare / pages directly">
+      <span>🖥️ Live Screen</span>
+    </button>
     <button type="button" class="icon-only" id="themeToggle" title="Toggle light / dark theme" aria-label="Toggle theme">
       <svg id="themeIcon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
     </button>
@@ -1756,6 +1759,24 @@
     <div class="peek-img-wrap" id="peekImgWrap">
       <div class="peek-status" id="peekStatus">Capturing screenshot…</div>
       <img id="peekImg" alt="Live browser preview" hidden>
+    </div>
+  </div>
+</div>
+
+<!-- Interactive Remote Browser Screen (noVNC) Modal -->
+<div class="modal-backdrop" id="vncModal" role="dialog" aria-modal="true" aria-labelledby="vncTitle">
+  <div class="peek-box" style="width:min(1180px, 96vw); height:min(88vh, 860px); display:flex; flex-direction:column;">
+    <div class="peek-hd">
+      <div>
+        <h3 id="vncTitle">Interactive Live Screen (VPS Chrome)</h3>
+        <div class="peek-meta">You can click and interact directly with the browser inside the VPS.</div>
+      </div>
+      <div class="spacer"></div>
+      <a class="sm" id="vncNewTabLink" href="/novnc/vnc.html?autoconnect=true&resize=scale&path=websockify" target="_blank" rel="noopener" style="text-decoration:none; padding:6px 12px; border:1px solid var(--line); border-radius:8px; color:inherit;">↗ Full Tab</a>
+      <button type="button" class="sm" id="vncCloseBtn">Close</button>
+    </div>
+    <div style="flex:1; min-height:0; background:#0b1220; border-radius:0 0 14px 14px; overflow:hidden;">
+      <iframe id="vncFrame" title="Interactive VPS Browser Screen" style="width:100%; height:100%; border:0;" src="about:blank"></iframe>
     </div>
   </div>
 </div>
@@ -2787,7 +2808,23 @@
     }
   };
   $("#peekModal").addEventListener("click", (e) => { if (e.target === $("#peekModal")) closePeekModal(); });
-  document.addEventListener("keydown", (e) => { if (e.key === "Escape" && $("#peekModal").classList.contains("open")) closePeekModal(); });
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && $("#peekModal").classList.contains("open")) closePeekModal();
+    if (e.key === "Escape" && $("#vncModal").classList.contains("open")) closeVncModal();
+  });
+
+  const VNC_URL = "/novnc/vnc.html?autoconnect=true&resize=scale&path=websockify";
+  function openVncModal() {
+    $("#vncFrame").src = VNC_URL;
+    $("#vncModal").classList.add("open");
+  }
+  function closeVncModal() {
+    $("#vncModal").classList.remove("open");
+    $("#vncFrame").src = "about:blank";
+  }
+  $("#liveVncBtn").onclick = openVncModal;
+  $("#vncCloseBtn").onclick = closeVncModal;
+  $("#vncModal").addEventListener("click", (e) => { if (e.target === $("#vncModal")) closeVncModal(); });
 
   // ---------- Actions ----------
   async function act(name, action) {
@@ -2938,7 +2975,9 @@
       if (update.radar) systemState.radar = update.radar;
       if (update.runningCount !== undefined) systemState.runningCount = update.runningCount;
       if (update.queuedCount !== undefined) systemState.queuedCount = update.queuedCount;
+      if (update.vncAvailable !== undefined) systemState.vncAvailable = Boolean(update.vncAvailable);
     }
+    $("#liveVncBtn").hidden = !systemState.vncAvailable;
 
     const s = systemState.settings;
     const cb = systemState.circuitBreaker || {};
