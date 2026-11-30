@@ -1621,8 +1621,25 @@ export async function selectCalendarDateAndContinue(page, { random = Math.random
   const retryDeadline = Date.now() + retryFor;
   let waitBetweenTries = retryEvery;
   const MAX_RETRY_WAIT_MS = Math.max(retryEvery, 120_000);
+  let currentLabel = label;
+  let currentPickIndex = pick;
+  let shouldSwitchDate = false;
   for (let attempt = 1; !page.isClosed() && Date.now() < retryDeadline; attempt += 1) {
     if (attempt > 1) {
+      if (shouldSwitchDate) {
+        shouldSwitchDate = false;
+        const freshDays = await findEnabledCalendarDays(page);
+        if (freshDays.length > 1) {
+          currentPickIndex = (currentPickIndex + 1) % freshDays.length;
+          const freshMonth = await readCalendarMonth(page);
+          const nextDayText = await freshDays[currentPickIndex].innerText().then((t) => t.trim()).catch(() => "?");
+          const nextLabel = `${nextDayText}${freshMonth ? ` ${freshMonth}` : ""}`;
+          if (await clickPortalControl(page, freshDays[currentPickIndex], { timeout: 3_000 })) {
+            currentLabel = nextLabel;
+            log.step("Appointment Date", `Switched date (previous date full): ${currentLabel}`);
+          }
+        }
+      }
       if (!await waitForCaptchaIfNeeded(page)) {
         return null;
       }
@@ -1636,7 +1653,7 @@ export async function selectCalendarDateAndContinue(page, { random = Math.random
       log.warn(`Expected one Continue Booking button, found ${buttons.length}. Continue in the browser.`);
       return null;
     }
-    log.step("Appointment Date", attempt === 1 ? "Clicking Continue Booking" : `Clicking Continue Booking (try ${attempt})`);
+    log.step("Appointment Date", attempt === 1 ? "Clicking Continue Booking" : `Clicking Continue Booking (try ${attempt}, ${currentLabel})`);
     if (!await clickPortalControl(page, buttons[0], { timeout: 5_000 })) {
       log.warn("Could not click Continue Booking. Guided booking stopped.");
       return null;
@@ -1658,8 +1675,8 @@ export async function selectCalendarDateAndContinue(page, { random = Math.random
       if (current.key !== "time-slot") {
         leftCalendarChecks += 1;
         if (leftCalendarChecks >= 2) {
-          log.success(`Booking continued with ${label}: ${current.label} is open.`);
-          return label;
+          log.success(`Booking continued with ${currentLabel}: ${current.label} is open.`);
+          return currentLabel;
         }
         continue;
       }
@@ -1681,7 +1698,8 @@ export async function selectCalendarDateAndContinue(page, { random = Math.random
       waitBetweenTries = Math.min(waitBetweenTries * 2, MAX_RETRY_WAIT_MS);
       log.warn(`Portal: "${tooSoon}" Waiting ${Math.round(waitBetweenTries / 1000)} seconds before the next try.`);
     } else if (slotsHeld) {
-      log.warn(`Portal: "${slotsHeld}" Trying again in ${Math.round(waitBetweenTries / 1000)} seconds.`);
+      shouldSwitchDate = true;
+      log.warn(`Portal: "${slotsHeld}" Switching to another available date (if any) and trying again in ${Math.round(waitBetweenTries / 1000)} seconds.`);
     } else if (attempt === 1) {
       log.warn(`Continue Booking did not move on. The slot booking period may not be open yet (the portal's guide said 05:00 PM). Trying again every ${Math.round(waitBetweenTries / 1000)} seconds; press Ctrl+C to stop.`);
     }

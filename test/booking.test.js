@@ -1593,3 +1593,42 @@ test("upload page clicks Confirm All immediately when all PDFs are uploaded even
   }
 });
 
+test("selectCalendarDateAndContinue switches to another available date when current date slots are held", { timeout: 30_000 }, async () => {
+  const browser = await chromium.launch({ channel: "chrome", headless: true });
+  try {
+    const page = await browser.newPage();
+    const html = `<!doctype html><html><body>
+      <h2>November 2026</h2>
+      <div role="grid">
+        <button type="button" data-day="18">18</button>
+        <button type="button" data-day="19">19</button>
+      </div>
+      <div id="cf-turnstile"><input type="hidden" name="cf-turnstile-response" value="ok" /></div>
+      <ol id="toasts"></ol>
+      <button id="continue" type="button">Continue Booking</button>
+      <script>
+        let selectedDay = "";
+        document.querySelectorAll("[data-day]").forEach((btn) => {
+          btn.addEventListener("click", () => { selectedDay = btn.dataset.day; });
+        });
+        document.getElementById("continue").addEventListener("click", () => {
+          if (selectedDay === "18") {
+            document.getElementById("toasts").innerHTML = '<li data-sonner-toast><div>Info</div><div>All slots for this date are temporarily held by users completing payment. Please check back shortly.</div></li>';
+          } else if (selectedDay === "19") {
+            document.getElementById("toasts").innerHTML = "";
+            history.pushState({}, "", "/appointment/declaration");
+            document.body.innerHTML = "<h2>Declaration</h2><button>Continue</button>";
+          }
+        });
+      </script>
+    </body></html>`;
+    await page.route("https://ivac.test/**", (route) => route.fulfill({ status: 200, contentType: "text/html", body: html }));
+    await page.goto("https://ivac.test/appointment/time-slot");
+
+    const result = await selectCalendarDateAndContinue(page, { random: () => 0, timeout: 10_000, retryFor: 20_000, retryEvery: 500 });
+    assert.equal(result, "19 November 2026");
+  } finally {
+    await browser.close();
+  }
+});
+
