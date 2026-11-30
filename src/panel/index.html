@@ -1268,13 +1268,51 @@
     place-items: center;
     padding: 12px;
   }
-  .peek-img-wrap img {
+  .peek-image-stage {
+    position: relative;
+    display: inline-block;
+    max-width: 100%;
+    line-height: 0;
+  }
+  .peek-image-stage[hidden] { display: none; }
+  .peek-image-stage img {
+    display: block;
     max-width: 100%;
     height: auto;
     border-radius: 8px;
     box-shadow: 0 8px 24px rgba(0, 0, 0, .45);
   }
-  .peek-img-wrap img.manual-click-enabled { cursor: crosshair; }
+  .peek-image-stage img.manual-click-enabled { cursor: crosshair; }
+  .peek-captcha-markers { position: absolute; inset: 0; pointer-events: none; }
+  .peek-captcha-marker {
+    position: absolute;
+    box-sizing: border-box;
+    border: 3px solid #ef4444;
+    border-radius: 5px;
+    background: rgba(239, 68, 68, .10);
+    box-shadow: 0 0 0 2px rgba(255, 255, 255, .9);
+  }
+  .peek-captcha-label {
+    position: absolute;
+    z-index: 2;
+    transform: translate(-50%, -100%);
+    padding: 5px 9px;
+    border-radius: 6px;
+    background: #dc2626;
+    color: #fff;
+    font: 700 12px/1.2 system-ui, sans-serif;
+    white-space: nowrap;
+    box-shadow: 0 2px 8px rgba(0, 0, 0, .35);
+  }
+  .peek-captcha-label::after {
+    content: "";
+    position: absolute;
+    left: calc(50% - 6px);
+    bottom: -7px;
+    border-left: 6px solid transparent;
+    border-right: 6px solid transparent;
+    border-top: 7px solid #dc2626;
+  }
   .peek-controls {
     display: grid;
     gap: 9px;
@@ -1816,7 +1854,10 @@
     </div>
     <div class="peek-img-wrap" id="peekImgWrap">
       <div class="peek-status" id="peekStatus">Capturing screenshot…</div>
-      <img id="peekImg" alt="Browser screenshot. Enable click mode to send manual clicks to this browser page." hidden>
+      <div class="peek-image-stage" id="peekImageStage" hidden>
+        <img id="peekImg" alt="Browser screenshot. Enable click mode to send manual clicks to this browser page.">
+        <div class="peek-captcha-markers" id="peekCaptchaMarkers" aria-hidden="true"></div>
+      </div>
     </div>
     <div class="peek-controls" aria-label="Manual browser controls">
       <div class="peek-control-row">
@@ -2818,6 +2859,7 @@
   // ---------- Live Peek Screenshot Modal & Sound Chime ----------
   let peekAccountName = null;
   let peekViewport = null;
+  let peekCaptchaBoxes = [];
   let peekManualClickEnabled = false;
   let peekInteractionBusy = false;
   function updatePeekControls() {
@@ -2837,6 +2879,36 @@
     $("#peekInteractionStatus").textContent = peekManualClickEnabled
       ? "Click Mode is on. Click a point in this screenshot to send a manual browser click there."
       : "Click Mode is off. Enable it before clicking the screenshot to control the browser.";
+  }
+  function renderCaptchaMarkers() {
+    const layer = $("#peekCaptchaMarkers");
+    layer.replaceChildren();
+    if (!peekViewport || !peekCaptchaBoxes.length) {
+      $("#peekInteractionStatus").textContent = peekManualClickEnabled
+        ? "Click Mode is on. No recognized CAPTCHA widget was found; you can still choose a screenshot point manually."
+        : "No recognized CAPTCHA widget in this screenshot. Refresh if a challenge appears.";
+      return;
+    }
+    for (const box of peekCaptchaBoxes) {
+      const marker = document.createElement("div");
+      marker.className = "peek-captcha-marker";
+      marker.style.left = `${(box.x / peekViewport.width) * 100}%`;
+      marker.style.top = `${(box.y / peekViewport.height) * 100}%`;
+      marker.style.width = `${(box.width / peekViewport.width) * 100}%`;
+      marker.style.height = `${(box.height / peekViewport.height) * 100}%`;
+      layer.appendChild(marker);
+
+      const label = document.createElement("div");
+      label.className = "peek-captcha-label";
+      label.textContent = "CAPTCHA HERE ↓";
+      const centerX = Math.min(peekViewport.width - 70, Math.max(70, box.x + box.width / 2));
+      label.style.left = `${(centerX / peekViewport.width) * 100}%`;
+      label.style.top = `${(box.y / peekViewport.height) * 100}%`;
+      layer.appendChild(label);
+    }
+    $("#peekInteractionStatus").textContent = peekManualClickEnabled
+      ? "Red marker shows a recognized CAPTCHA widget. Click Mode is on; complete the challenge yourself."
+      : "Red marker shows a recognized CAPTCHA widget. Complete the challenge yourself.";
   }
   function playChime() {
     try {
@@ -2861,6 +2933,7 @@
     $("#peekModal").classList.remove("open");
     peekAccountName = null;
     peekViewport = null;
+    peekCaptchaBoxes = [];
     peekInteractionBusy = false;
     setPeekClickMode(false);
     updatePeekControls();
@@ -2870,6 +2943,9 @@
     if (!peekAccountName) return;
     const name = peekAccountName;
     peekViewport = null;
+    peekCaptchaBoxes = [];
+    $("#peekImageStage").hidden = true;
+    renderCaptchaMarkers();
     updatePeekControls();
     $("#peekRefreshBtn").disabled = true;
     $("#peekOcrBtn").disabled = true;
@@ -2883,14 +2959,16 @@
         throw new Error("Browser viewport dimensions were not returned. Restart the account and try again.");
       }
       peekViewport = { width: Number(res.viewport.width), height: Number(res.viewport.height) };
+      peekCaptchaBoxes = Array.isArray(res.captchaBoxes) ? res.captchaBoxes : [];
       const img = $("#peekImg");
       img.src = res.image;
-      img.hidden = false;
+      $("#peekImageStage").hidden = false;
       $("#peekStatus").hidden = true;
+      renderCaptchaMarkers();
       $("#peekMeta").textContent = `${res.title || "IVAC Portal"} • ${res.path || "/"} • Captured at ${fmtTime(res.time || Date.now())}`;
     } catch (error) {
       if (peekAccountName !== name) return;
-      $("#peekImg").hidden = true;
+      $("#peekImageStage").hidden = true;
       $("#peekStatus").hidden = false;
       $("#peekStatus").textContent = `Could not capture screenshot: ${error.message}`;
       $("#peekMeta").textContent = "Capture failed";
@@ -2905,9 +2983,11 @@
   function openPeekModal(name, { manualClick = false } = {}) {
     peekAccountName = name;
     peekViewport = null;
+    peekCaptchaBoxes = [];
     peekInteractionBusy = false;
     $("#peekTitle").textContent = `Live Peek — ${name}`;
-    $("#peekImg").hidden = true;
+    $("#peekImageStage").hidden = true;
+    $("#peekCaptchaMarkers").replaceChildren();
     $("#peekStatus").hidden = false;
     $("#peekStatus").textContent = "Capturing screenshot…";
     $("#peekOcrText").hidden = true;
@@ -2982,6 +3062,8 @@
   async function readPeekText() {
     if (!peekAccountName) return;
     const name = peekAccountName;
+    peekInteractionBusy = true;
+    updatePeekControls();
     $("#peekOcrBtn").disabled = true;
     $("#peekRefreshBtn").disabled = true;
     $("#peekMeta").textContent = "Reading visible screen text…";
@@ -2990,9 +3072,14 @@
     try {
       const res = await api("POST", `/api/accounts/${encodeURIComponent(name)}/ocr`);
       if (peekAccountName !== name) return;
+      if (res.viewport?.width && res.viewport?.height) {
+        peekViewport = { width: Number(res.viewport.width), height: Number(res.viewport.height) };
+      }
+      peekCaptchaBoxes = Array.isArray(res.captchaBoxes) ? res.captchaBoxes : [];
       $("#peekImg").src = res.image;
-      $("#peekImg").hidden = false;
+      $("#peekImageStage").hidden = false;
       $("#peekStatus").hidden = true;
+      renderCaptchaMarkers();
       $("#peekMeta").textContent = `${res.title || "IVAC Portal"} • ${res.path || "/"} • OCR at ${fmtTime(res.time || Date.now())}`;
       const lines = (res.lines || []).map((line) =>
         `${line.text}  [x=${line.x}, y=${line.y}, w=${line.width}, h=${line.height}; ${line.confidence}%]`,
@@ -3005,8 +3092,10 @@
       $("#peekOcrText").textContent = `OCR failed: ${error.message}`;
       $("#peekMeta").textContent = "Text inspection failed";
     } finally {
+      if (peekAccountName === name) peekInteractionBusy = false;
       $("#peekOcrBtn").disabled = false;
       $("#peekRefreshBtn").disabled = false;
+      updatePeekControls();
     }
   }
 

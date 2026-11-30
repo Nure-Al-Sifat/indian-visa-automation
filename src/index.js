@@ -743,18 +743,62 @@ async function main() {
     return open[open.length - 1] || page;
   };
 
+  const findCaptchaBoxes = async (target, viewport) => {
+    const selectors = [
+      "iframe[src*='challenges.cloudflare.com']",
+      "iframe[title*='Cloudflare']",
+      "iframe[src*='recaptcha']",
+      "iframe[title*='reCAPTCHA']",
+      "iframe[src*='hcaptcha']",
+      "iframe[title*='hCaptcha']",
+      ".cf-turnstile",
+      ".g-recaptcha",
+      ".h-captcha",
+      "[data-sitekey]",
+    ];
+    const matches = [];
+    for (const selector of selectors) {
+      const locator = target.locator(selector);
+      const count = Math.min(await locator.count().catch(() => 0), 8);
+      for (let i = 0; i < count; i++) {
+        const item = locator.nth(i);
+        if (!(await item.isVisible().catch(() => false))) continue;
+        const box = await item.boundingBox().catch(() => null);
+        if (!box || box.width < 24 || box.height < 20) continue;
+        const x = Math.max(0, Math.min(viewport.width, box.x));
+        const y = Math.max(0, Math.min(viewport.height, box.y));
+        const width = Math.max(0, Math.min(viewport.width - x, box.width));
+        const height = Math.max(0, Math.min(viewport.height - y, box.height));
+        if (width >= 24 && height >= 20) matches.push({ x, y, width, height });
+      }
+    }
+    matches.sort((a, b) => a.width * a.height - b.width * b.height);
+    const unique = [];
+    for (const box of matches) {
+      const overlaps = unique.some((other) =>
+        Math.abs(box.x - other.x) < 8 && Math.abs(box.y - other.y) < 8 &&
+        Math.abs(box.width - other.width) < 16 && Math.abs(box.height - other.height) < 16,
+      );
+      if (!overlaps) unique.push(box);
+      if (unique.length >= 3) break;
+    }
+    return unique;
+  };
+
   onPanelPeek(async () => {
     const target = getLatestOpenPage();
     if (!target || target.isClosed()) {
       throw new Error("No open browser page available.");
     }
-    const buf = await target.screenshot({ type: "jpeg", quality: 65, scale: "css", timeout: 6_000 });
     const viewport = await target.evaluate(() => ({ width: window.innerWidth, height: window.innerHeight }));
+    const captchaBoxes = await findCaptchaBoxes(target, viewport);
+    const buf = await target.screenshot({ type: "jpeg", quality: 65, scale: "css", timeout: 6_000 });
     return {
       image: `data:image/jpeg;base64,${buf.toString("base64")}`,
       path: safePathForLog(target.url(), credentials),
       title: await target.title().catch(() => ""),
       viewport,
+      captchaBoxes,
       time: Date.now(),
     };
   });
@@ -767,6 +811,8 @@ async function main() {
       if (!target || target.isClosed()) {
         throw new Error("No open browser page available.");
       }
+      const viewport = await target.evaluate(() => ({ width: window.innerWidth, height: window.innerHeight }));
+      const captchaBoxes = await findCaptchaBoxes(target, viewport);
       const screenshot = await target.screenshot({ type: "jpeg", quality: 80, scale: "css", timeout: 6_000 });
       const { createWorker } = await import("tesseract.js").then((module) => ({
         createWorker: module.createWorker || module.default?.createWorker,
@@ -792,6 +838,8 @@ async function main() {
           image: `data:image/jpeg;base64,${screenshot.toString("base64")}`,
           path: safePathForLog(target.url(), credentials),
           title: await target.title().catch(() => ""),
+          viewport,
+          captchaBoxes,
           lines,
           time: Date.now(),
           coordinateSpace: "screenshot pixels; read-only, no click or typing performed",
