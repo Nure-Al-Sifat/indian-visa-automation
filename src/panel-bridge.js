@@ -50,6 +50,7 @@ const commandWaiters = [];
 const commandQueue = [];
 const stopListeners = [];
 let peekHandler = null;
+let ocrHandler = null;
 let focusHandler = null;
 let goLiveTriggered = false;
 const goLiveWaiters = [];
@@ -82,6 +83,18 @@ if (PANEL_MODE) {
         .then(() => peekHandler())
         .then((result) => sendToPanel({ type: "peek-result", id, ok: true, ...result }))
         .catch((error) => sendToPanel({ type: "peek-result", id, ok: false, error: error.message }));
+      return;
+    }
+    if (message.type === "ocr") {
+      const id = message.id;
+      if (!ocrHandler) {
+        sendToPanel({ type: "ocr-result", id, ok: false, error: "Visual text inspection is not ready yet." });
+        return;
+      }
+      Promise.resolve()
+        .then(() => ocrHandler())
+        .then((result) => sendToPanel({ type: "ocr-result", id, ok: true, ...result }))
+        .catch((error) => sendToPanel({ type: "ocr-result", id, ok: false, error: error.message }));
       return;
     }
     if (message.type === "focus") {
@@ -125,6 +138,10 @@ export function onPanelStop(listener) {
 
 export function onPanelPeek(handler) {
   peekHandler = handler;
+}
+
+export function onPanelOcr(handler) {
+  ocrHandler = handler;
 }
 
 export function onPanelFocus(handler) {

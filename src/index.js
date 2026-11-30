@@ -34,6 +34,7 @@ import {
   forwardConsoleToPanel,
   nextPanelCommand,
   onPanelFocus,
+  onPanelOcr,
   onPanelPeek,
   onPanelStop,
   panelOtp,
@@ -753,6 +754,52 @@ async function main() {
       title: await target.title().catch(() => ""),
       time: Date.now(),
     };
+  });
+
+  let activeOcr = null;
+  onPanelOcr(() => {
+    if (activeOcr) return activeOcr;
+    activeOcr = (async () => {
+      const target = getLatestOpenPage();
+      if (!target || target.isClosed()) {
+        throw new Error("No open browser page available.");
+      }
+      const screenshot = await target.screenshot({ type: "jpeg", quality: 80, timeout: 6_000 });
+      const { createWorker } = await import("tesseract.js").then((module) => ({
+        createWorker: module.createWorker || module.default?.createWorker,
+      }));
+      if (!createWorker) {
+        throw new Error("The OCR worker could not be loaded.");
+      }
+      const worker = await createWorker("eng", 1, { logger: () => {} });
+      try {
+        const { data } = await worker.recognize(screenshot);
+        const lines = (data.lines || [])
+          .filter((line) => line.text?.trim() && line.confidence >= 25)
+          .slice(0, 120)
+          .map((line) => ({
+            text: line.text.trim(),
+            confidence: Math.round(line.confidence),
+            x: line.bbox.x0,
+            y: line.bbox.y0,
+            width: line.bbox.x1 - line.bbox.x0,
+            height: line.bbox.y1 - line.bbox.y0,
+          }));
+        return {
+          image: `data:image/jpeg;base64,${screenshot.toString("base64")}`,
+          path: safePathForLog(target.url(), credentials),
+          title: await target.title().catch(() => ""),
+          lines,
+          time: Date.now(),
+          coordinateSpace: "screenshot pixels; read-only, no click or typing performed",
+        };
+      } finally {
+        await worker.terminate().catch(() => {});
+      }
+    })().finally(() => {
+      activeOcr = null;
+    });
+    return activeOcr;
   });
 
   onPanelFocus(async () => {

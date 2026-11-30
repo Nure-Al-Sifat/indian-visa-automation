@@ -1275,6 +1275,16 @@
     box-shadow: 0 8px 24px rgba(0, 0, 0, .45);
   }
   .peek-status { color: #94a3b8; font-size: 13px; padding: 36px; text-align: center; }
+  .peek-ocr {
+    max-height: 220px;
+    overflow: auto;
+    margin: 0;
+    padding: 12px 16px;
+    border-top: 1px solid var(--line);
+    color: var(--ink-2);
+    font: 12px/1.55 ui-monospace, SFMono-Regular, Consolas, monospace;
+    white-space: pre-wrap;
+  }
 
   /* ---------- Responsive ---------- */
   @media (max-width: 1180px) {
@@ -1554,6 +1564,31 @@
           <p>Use the form on the left to add your IVAC account credentials and up to 4 Webfile PDFs.</p>
         </div>
       </div>
+
+      <section class="card" id="visionBotCard" style="margin-top:16px; padding:16px;">
+        <div style="display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap; margin-bottom:12px;">
+          <div>
+            <h3 style="margin:0; font-size:15px;">Vision &amp; OS Bot (CV · OpenCV · OCR · Mouse/Keyboard)</h3>
+            <div class="sub" style="font-size:12px; opacity:.75;">Capture screen, locate UI templates with OpenCV, read popups/errors with OCR, and type from Excel/Text files.</div>
+          </div>
+          <div style="display:flex; gap:8px; flex-wrap:wrap;">
+            <button type="button" class="btn sm" id="btnVisionShot">Capture Screen</button>
+            <button type="button" class="btn sm" id="btnVisionOcr">OCR Status Check</button>
+          </div>
+        </div>
+        <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(220px, 1fr)); gap:10px; margin-bottom:10px;">
+          <div style="display:flex; gap:6px;">
+            <input type="text" id="visionTemplatePath" placeholder="Template PNG path (e.g. templates/submit.png)" style="flex:1; min-width:0;">
+            <button type="button" class="btn sm" id="btnVisionFind">Find (OpenCV)</button>
+          </div>
+          <div style="display:flex; gap:6px;">
+            <input type="text" id="visionDataPath" placeholder="Excel/Text path (e.g. data.xlsx)" style="flex:1; min-width:0;">
+            <button type="button" class="btn sm" id="btnVisionData">Load Data</button>
+          </div>
+        </div>
+        <pre id="visionOutput" style="margin:0; padding:10px; border-radius:8px; background:rgba(0,0,0,.25); font-size:12px; max-height:180px; overflow:auto; display:none;"></pre>
+        <img id="visionPreview" alt="Screen capture preview" style="margin-top:10px; max-width:100%; max-height:240px; border-radius:8px; display:none; border:1px solid rgba(255,255,255,.12);">
+      </section>
     </main>
   </div>
 </div>
@@ -1753,6 +1788,7 @@
       </div>
       <div class="spacer"></div>
       <button type="button" class="sm" id="peekRefreshBtn">↻ Refresh</button>
+      <button type="button" class="sm" id="peekOcrBtn" title="Read visible text and bounding-box coordinates; this does not click or type">Read Screen (OCR)</button>
       <button type="button" class="sm primary" id="peekFocusBtn">Bring Browser to Front</button>
       <button type="button" class="sm" id="peekCloseBtn">Close</button>
     </div>
@@ -1760,6 +1796,7 @@
       <div class="peek-status" id="peekStatus">Capturing screenshot…</div>
       <img id="peekImg" alt="Live browser preview" hidden>
     </div>
+    <pre class="peek-ocr" id="peekOcrText" hidden></pre>
   </div>
 </div>
 
@@ -1769,7 +1806,7 @@
     <div class="peek-hd">
       <div>
         <h3 id="vncTitle">Interactive Live Screen (VPS Chrome)</h3>
-        <div class="peek-meta">You can click and interact directly with the browser inside the VPS.</div>
+        <div class="peek-meta">Manual mouse movement, coordinate clicks, and keyboard input in the VPS browser.</div>
       </div>
       <div class="spacer"></div>
       <a class="sm" id="vncNewTabLink" href="/novnc/vnc.html?autoconnect=true&resize=scale&path=websockify" target="_blank" rel="noopener" style="text-decoration:none; padding:6px 12px; border:1px solid var(--line); border-radius:8px; color:inherit;">↗ Full Tab</a>
@@ -2766,6 +2803,9 @@
     if (!peekAccountName) return;
     const name = peekAccountName;
     $("#peekRefreshBtn").disabled = true;
+    $("#peekOcrBtn").disabled = true;
+    $("#peekOcrText").hidden = true;
+    $("#peekOcrText").textContent = "";
     $("#peekMeta").textContent = "Capturing live screenshot…";
     try {
       const res = await api("POST", `/api/accounts/${encodeURIComponent(name)}/peek`);
@@ -2783,6 +2823,7 @@
       $("#peekMeta").textContent = "Capture failed";
     } finally {
       $("#peekRefreshBtn").disabled = false;
+      $("#peekOcrBtn").disabled = false;
     }
   }
 
@@ -2792,12 +2833,46 @@
     $("#peekImg").hidden = true;
     $("#peekStatus").hidden = false;
     $("#peekStatus").textContent = "Capturing screenshot…";
+    $("#peekOcrText").hidden = true;
+    $("#peekOcrText").textContent = "";
     $("#peekModal").classList.add("open");
     void refreshPeek();
   }
 
+  async function readPeekText() {
+    if (!peekAccountName) return;
+    const name = peekAccountName;
+    $("#peekOcrBtn").disabled = true;
+    $("#peekRefreshBtn").disabled = true;
+    $("#peekMeta").textContent = "Reading visible screen text…";
+    $("#peekOcrText").hidden = false;
+    $("#peekOcrText").textContent = "OCR is processing the current screenshot. It will not click or type.";
+    try {
+      const res = await api("POST", `/api/accounts/${encodeURIComponent(name)}/ocr`);
+      if (peekAccountName !== name) return;
+      $("#peekImg").src = res.image;
+      $("#peekImg").hidden = false;
+      $("#peekStatus").hidden = true;
+      $("#peekMeta").textContent = `${res.title || "IVAC Portal"} • ${res.path || "/"} • OCR at ${fmtTime(res.time || Date.now())}`;
+      const lines = (res.lines || []).map((line) =>
+        `${line.text}  [x=${line.x}, y=${line.y}, w=${line.width}, h=${line.height}; ${line.confidence}%]`,
+      );
+      $("#peekOcrText").textContent = lines.length
+        ? `Read-only OCR • coordinates are screenshot pixels • English model\n${lines.join("\n")}`
+        : "No readable English text was detected in this screenshot.";
+    } catch (error) {
+      if (peekAccountName !== name) return;
+      $("#peekOcrText").textContent = `OCR failed: ${error.message}`;
+      $("#peekMeta").textContent = "Text inspection failed";
+    } finally {
+      $("#peekOcrBtn").disabled = false;
+      $("#peekRefreshBtn").disabled = false;
+    }
+  }
+
   $("#peekCloseBtn").onclick = closePeekModal;
   $("#peekRefreshBtn").onclick = () => void refreshPeek();
+  $("#peekOcrBtn").onclick = () => void readPeekText();
   $("#peekFocusBtn").onclick = async () => {
     if (!peekAccountName) return;
     try {
@@ -3200,6 +3275,46 @@
   validateInputsLive();
   loadState().catch(() => {});
   connect();
+
+  const visionOut = document.getElementById("visionOutput");
+  const visionImg = document.getElementById("visionPreview");
+  function showVisionResult(data) {
+    if (!visionOut) return;
+    visionOut.style.display = "block";
+    visionOut.textContent = JSON.stringify(data, null, 2);
+  }
+  document.getElementById("btnVisionShot")?.addEventListener("click", async () => {
+    try {
+      const res = await api("/api/vision/screenshot", "POST", {});
+      if (visionImg && res.imageBase64) {
+        visionImg.src = `data:image/png;base64,${res.imageBase64}`;
+        visionImg.style.display = "block";
+      }
+      showVisionResult({ ok: res.ok, width: res.width, height: res.height });
+    } catch (err) { showVisionResult({ ok: false, error: err.message }); }
+  });
+  document.getElementById("btnVisionOcr")?.addEventListener("click", async () => {
+    try {
+      const res = await api("/api/vision/ocr", "POST", {});
+      showVisionResult(res);
+    } catch (err) { showVisionResult({ ok: false, error: err.message }); }
+  });
+  document.getElementById("btnVisionFind")?.addEventListener("click", async () => {
+    const templatePath = document.getElementById("visionTemplatePath")?.value.trim();
+    if (!templatePath) return showVisionResult({ ok: false, error: "Enter a template PNG path." });
+    try {
+      const res = await api("/api/vision/find-template", "POST", { templatePath });
+      showVisionResult(res);
+    } catch (err) { showVisionResult({ ok: false, error: err.message }); }
+  });
+  document.getElementById("btnVisionData")?.addEventListener("click", async () => {
+    const filePath = document.getElementById("visionDataPath")?.value.trim();
+    if (!filePath) return showVisionResult({ ok: false, error: "Enter an Excel or text file path." });
+    try {
+      const res = await api("/api/vision/read-data", "POST", { filePath });
+      showVisionResult(res);
+    } catch (err) { showVisionResult({ ok: false, error: err.message }); }
+  });
 })();
 </script>
 </body>

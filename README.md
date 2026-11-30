@@ -94,6 +94,15 @@ The helper waits and retries instead of hammering the server:
 - Browser console errors, uncaught page errors, and failed network requests are printed in the helper terminal. Credential values and URL paths/query strings are redacted.
 - Press `q` to close the browser.
 
+## Visual inspection and manual control
+
+- **OS-level manual control:** when the VPS noVNC screen is available, open **Interactive Live Screen** to move the mouse, click at screen coordinates, and use the keyboard directly in Chrome. These are user-operated controls; the helper does not send coordinate clicks or keystrokes from OCR results.
+- **Local Windows controls:** `npm run vision -- help` lists CLI commands for desktop screenshots, coordinate-based mouse clicks, text entry, and keypresses. For example, `npm run vision -- click 640 420` clicks the current Windows desktop at `(640, 420)`; `npm run vision -- type "example"` types into the focused control. Keep the intended window focused before using input commands.
+- **Computer vision / OCR:** **Live Peek** captures the current browser screenshot. Select **Read Screen (OCR)** to extract visible English text and each line's bounding-box coordinates in screenshot pixels. Results are temporary in the open panel and are not added to booking logs or saved as files.
+- **OpenCV template matching:** in the **Vision & OS Bot** panel, use **Capture Screen**, enter a screenshot template PNG path, and select **Find (OpenCV)** to search the desktop image and return the match location. The CLI also provides `find` and `ocr` commands for saved images.
+- The first OCR request may need network access to fetch Tesseract.js's English model. OCR processing runs in the local runner; it does not upload the screenshot to an OCR service.
+- OCR only reads text. It may misread small or image-only controls, and it does not identify icons or decide which action to take. Review the screenshot and use the noVNC screen manually when needed.
+
 The helper fills the contact number and password from `credentials.json` only when it can identify the sign-in form safely. It never enters OTP, solves CAPTCHA, reloads the page, handles queues, or makes payments. It does not access undocumented APIs. Its text and control matching can miss changed, hidden, or image-only portal elements; verify the live page yourself, especially when the helper asks you to complete a step manually.
 
 The Visa Undertaking advisory says the prescribed form must be completed and uploaded with the online visa application in the NIC Visa Application Portal. Closing that advisory only dismisses the notice; it does not complete or upload the undertaking form.

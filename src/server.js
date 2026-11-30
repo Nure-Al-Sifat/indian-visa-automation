@@ -18,6 +18,16 @@ import { parseAccounts, safeAccountName } from "./accounts.js";
 import { BrowserPool, cleanAccountSession } from "./browser-pool.js";
 import { CircuitBreaker } from "./circuit-breaker.js";
 import { SessionLogger } from "./session-logger.js";
+import {
+  analyzeScreenStatus,
+  captureScreen,
+  clickAt,
+  findTemplate,
+  pressKey,
+  readDataFile,
+  runVisionWorkflow,
+  typeText,
+} from "./vision-bot.js";
 
 const PROJECT_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const CREDENTIALS_PATH = process.env.IVAC_CREDENTIALS ? path.resolve(process.env.IVAC_CREDENTIALS) : path.join(PROJECT_ROOT, "credentials.json");
@@ -136,6 +146,8 @@ const radarState = {
 const standbyWakeTimers = new Map();
 let nextPeekId = 1;
 const pendingPeeks = new Map();
+let nextOcrId = 1;
+const pendingOcr = new Map();
 
 function getAccountRole(name) {
   const role = settings.accountRoles?.[name];
@@ -364,6 +376,15 @@ function handleRunnerMessage(runner, message) {
       if (pending) {
         clearTimeout(pending.timer);
         pendingPeeks.delete(message.id);
+        pending.resolve(message);
+      }
+      return;
+    }
+    case "ocr-result": {
+      const pending = pendingOcr.get(message.id);
+      if (pending) {
+        clearTimeout(pending.timer);
+        pendingOcr.delete(message.id);
         pending.resolve(message);
       }
       return;
@@ -679,6 +700,26 @@ function requestPeek(name) {
     } catch (error) {
       clearTimeout(timer);
       pendingPeeks.delete(id);
+      resolve({ ok: false, error: error.message });
+    }
+  });
+}
+
+function requestOcr(name) {
+  const runner = runnerFor(name);
+  if (!runner.child) return Promise.resolve({ ok: false, error: `${name} is not running.` });
+  const id = nextOcrId++;
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => {
+      pendingOcr.delete(id);
+      resolve({ ok: false, error: `Timed out reading the screen for ${name}. Try again after the browser is ready.` });
+    }, 60_000);
+    pendingOcr.set(id, { resolve, timer });
+    try {
+      runner.child.send({ type: "ocr", id });
+    } catch (error) {
+      clearTimeout(timer);
+      pendingOcr.delete(id);
       resolve({ ok: false, error: error.message });
     }
   });
@@ -1158,6 +1199,82 @@ async function handle(req, res) {
     }
   }
 
+  if (req.method === "POST" && url.pathname === "/api/vision/screenshot") {
+    const body = await readJsonBody(req).catch(() => ({}));
+    const shot = await captureScreen({ region: body.region || null });
+    return sendJson(res, 200, {
+      ok: true,
+      width: shot.width,
+      height: shot.height,
+      imageBase64: shot.buffer.toString("base64"),
+    });
+  }
+  if (req.method === "POST" && url.pathname === "/api/vision/find-template") {
+    const body = await readJsonBody(req);
+    const screenInput = body.screenBase64
+      ? Buffer.from(body.screenBase64, "base64")
+      : (await captureScreen({ region: body.region || null })).buffer;
+    const templateInput = body.templateBase64
+      ? Buffer.from(body.templateBase64, "base64")
+      : path.resolve(PROJECT_ROOT, String(body.templatePath || ""));
+    const match = await findTemplate(screenInput, templateInput, {
+      threshold: body.threshold ?? 0.8,
+      region: body.screenBase64 ? (body.region || null) : null,
+    });
+    return sendJson(res, 200, { ok: true, ...match });
+  }
+  if (req.method === "POST" && url.pathname === "/api/vision/ocr") {
+    const body = await readJsonBody(req).catch(() => ({}));
+    const imageInput = body.imageBase64
+      ? Buffer.from(body.imageBase64, "base64")
+      : (await captureScreen({ region: body.region || null })).buffer;
+    const status = await analyzeScreenStatus(imageInput, {
+      region: body.imageBase64 ? (body.region || null) : null,
+      lang: body.lang || "eng",
+      successKeywords: body.successKeywords,
+      errorKeywords: body.errorKeywords,
+    });
+    return sendJson(res, 200, { ok: true, ...status });
+  }
+  if (req.method === "POST" && url.pathname === "/api/vision/action") {
+    const body = await readJsonBody(req);
+    if (body.action === "click") {
+      const result = await clickAt(Number(body.x), Number(body.y), {
+        button: body.button,
+        doubleClick: Boolean(body.doubleClick),
+      });
+      return sendJson(res, 200, { ok: true, ...result });
+    }
+    if (body.action === "type") {
+      const result = await typeText(String(body.text ?? ""), { clearFirst: Boolean(body.clearFirst) });
+      return sendJson(res, 200, { ok: true, ...result });
+    }
+    if (body.action === "key") {
+      const result = await pressKey(String(body.key || ""));
+      return sendJson(res, 200, { ok: true, ...result });
+    }
+    return sendJson(res, 400, { ok: false, error: "Unsupported vision action." });
+  }
+  if (req.method === "POST" && url.pathname === "/api/vision/read-data") {
+    const body = await readJsonBody(req);
+    const targetPath = path.resolve(PROJECT_ROOT, String(body.filePath || ""));
+    const data = await readDataFile(targetPath, { sheetName: body.sheetName });
+    return sendJson(res, 200, { ok: true, count: data.rows.length, ...data });
+  }
+  if (req.method === "POST" && url.pathname === "/api/vision/run") {
+    const body = await readJsonBody(req);
+    let dataRow = body.dataRow || {};
+    if (body.dataPath) {
+      const targetPath = path.resolve(PROJECT_ROOT, String(body.dataPath));
+      const data = await readDataFile(targetPath, { sheetName: body.sheetName });
+      dataRow = data.rows[Number(body.rowIndex || 0)] || {};
+    }
+    const result = await runVisionWorkflow(Array.isArray(body.steps) ? body.steps : [], {
+      dryRun: Boolean(body.dryRun),
+      dataRow,
+    });
+    return sendJson(res, result.ok ? 200 : 400, result);
+  }
   if (req.method === "POST" && url.pathname === "/api/settings") {
     const body = await readJsonBody(req);
     applySettingsUpdate(body, { persist: true });
@@ -1253,6 +1370,10 @@ async function handle(req, res) {
     if (req.method === "POST" && action === "focus") return sendJson(res, 200, sendToRunner(name, { type: "focus" }));
     if (req.method === "POST" && action === "peek") {
       const result = await requestPeek(name);
+      return sendJson(res, result.ok ? 200 : 400, result);
+    }
+    if (req.method === "POST" && action === "ocr") {
+      const result = await requestOcr(name);
       return sendJson(res, result.ok ? 200 : 400, result);
     }
     if (req.method === "POST" && action === "go-live") {

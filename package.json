@@ -8,6 +8,7 @@
     "start": "node src/server.js",
     "panel": "node src/server.js",
     "cli": "node src/index.js",
+    "vision": "node src/vision-cli.js",
     "dev": "nodemon src/server.js",
     "test": "node --test"
   },
@@ -19,7 +20,11 @@
   },
   "description": "A user-controlled helper for the Bangladesh IVAC appointment portal",
   "dependencies": {
-    "patchright": "^1.64.3"
+    "@techstark/opencv-js": "^5.0.0-release.1",
+    "patchright": "^1.64.3",
+    "pngjs": "^7.0.0",
+    "tesseract.js": "^7.0.0",
+    "xlsx": "^0.18.5"
   },
   "devDependencies": {
     "nodemon": "^3.1.14"
