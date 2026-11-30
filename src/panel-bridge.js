@@ -52,6 +52,7 @@ const stopListeners = [];
 let peekHandler = null;
 let ocrHandler = null;
 let focusHandler = null;
+let interactionHandler = null;
 let goLiveTriggered = false;
 const goLiveWaiters = [];
 let otpCode = null;
@@ -95,6 +96,18 @@ if (PANEL_MODE) {
         .then(() => ocrHandler())
         .then((result) => sendToPanel({ type: "ocr-result", id, ok: true, ...result }))
         .catch((error) => sendToPanel({ type: "ocr-result", id, ok: false, error: error.message }));
+      return;
+    }
+    if (message.type === "interaction") {
+      const id = message.id;
+      if (!interactionHandler) {
+        sendToPanel({ type: "interaction-result", id, ok: false, error: "Browser controls are not ready yet." });
+        return;
+      }
+      Promise.resolve()
+        .then(() => interactionHandler(message))
+        .then((result) => sendToPanel({ type: "interaction-result", id, ok: true, result }))
+        .catch((error) => sendToPanel({ type: "interaction-result", id, ok: false, error: error.message }));
       return;
     }
     if (message.type === "focus") {
@@ -142,6 +155,10 @@ export function onPanelPeek(handler) {
 
 export function onPanelOcr(handler) {
   ocrHandler = handler;
+}
+
+export function onPanelInteraction(handler) {
+  interactionHandler = handler;
 }
 
 export function onPanelFocus(handler) {

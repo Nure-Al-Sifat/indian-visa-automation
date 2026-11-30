@@ -34,6 +34,7 @@ import {
   forwardConsoleToPanel,
   nextPanelCommand,
   onPanelFocus,
+  onPanelInteraction,
   onPanelOcr,
   onPanelPeek,
   onPanelStop,
@@ -747,11 +748,13 @@ async function main() {
     if (!target || target.isClosed()) {
       throw new Error("No open browser page available.");
     }
-    const buf = await target.screenshot({ type: "jpeg", quality: 65, timeout: 6_000 });
+    const buf = await target.screenshot({ type: "jpeg", quality: 65, scale: "css", timeout: 6_000 });
+    const viewport = await target.evaluate(() => ({ width: window.innerWidth, height: window.innerHeight }));
     return {
       image: `data:image/jpeg;base64,${buf.toString("base64")}`,
       path: safePathForLog(target.url(), credentials),
       title: await target.title().catch(() => ""),
+      viewport,
       time: Date.now(),
     };
   });
@@ -764,7 +767,7 @@ async function main() {
       if (!target || target.isClosed()) {
         throw new Error("No open browser page available.");
       }
-      const screenshot = await target.screenshot({ type: "jpeg", quality: 80, timeout: 6_000 });
+      const screenshot = await target.screenshot({ type: "jpeg", quality: 80, scale: "css", timeout: 6_000 });
       const { createWorker } = await import("tesseract.js").then((module) => ({
         createWorker: module.createWorker || module.default?.createWorker,
       }));
@@ -800,6 +803,44 @@ async function main() {
       activeOcr = null;
     });
     return activeOcr;
+  });
+
+  const manualKeys = new Set([
+    "Tab", "Enter", "Backspace", "Delete", "Escape", "Space",
+    "ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End",
+  ]);
+  onPanelInteraction(async ({ action, x, y, text, key } = {}) => {
+    const target = getLatestOpenPage();
+    if (!target || target.isClosed()) {
+      throw new Error("No open browser page available.");
+    }
+
+    if (action === "click") {
+      const pointX = Number(x);
+      const pointY = Number(y);
+      const viewport = await target.evaluate(() => ({ width: window.innerWidth, height: window.innerHeight }));
+      if (!Number.isFinite(pointX) || !Number.isFinite(pointY) || pointX < 0 || pointY < 0 || pointX >= viewport.width || pointY >= viewport.height) {
+        throw new Error("Click coordinates are outside the current browser viewport.");
+      }
+      await target.mouse.click(pointX, pointY);
+      return { action, x: pointX, y: pointY };
+    }
+
+    if (action === "type") {
+      const value = String(text ?? "");
+      if (!value || value.length > 1000) throw new Error("Enter 1–1000 characters to type into the browser.");
+      await target.keyboard.type(value);
+      return { action, characterCount: value.length };
+    }
+
+    if (action === "key") {
+      const value = String(key || "");
+      if (!manualKeys.has(value)) throw new Error("That key is not enabled for manual browser input.");
+      await target.keyboard.press(value);
+      return { action, key: value };
+    }
+
+    throw new Error("Unsupported manual browser action.");
   });
 
   onPanelFocus(async () => {

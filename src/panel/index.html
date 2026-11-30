@@ -1274,6 +1274,24 @@
     border-radius: 8px;
     box-shadow: 0 8px 24px rgba(0, 0, 0, .45);
   }
+  .peek-img-wrap img.manual-click-enabled { cursor: crosshair; }
+  .peek-controls {
+    display: grid;
+    gap: 9px;
+    padding: 12px 16px;
+    border-top: 1px solid var(--line);
+    background: var(--surface-2);
+  }
+  .peek-control-row { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+  .peek-control-hint, .peek-interaction-status { color: var(--muted); font-size: 12px; }
+  .peek-controls input, .peek-controls select {
+    min-width: 190px;
+    padding: 7px 10px;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    background: var(--surface);
+    color: var(--text);
+  }
   .peek-status { color: #94a3b8; font-size: 13px; padding: 36px; text-align: center; }
   .peek-ocr {
     max-height: 220px;
@@ -1635,6 +1653,10 @@
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
           <span>Peek</span>
         </button>
+        <button type="button" class="sm" data-act="capture" title="Capture this account's screen and open dashboard-based manual browser controls">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 7h3l2-2h6l2 2h3a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2z"/><circle cx="12" cy="13" r="3.5"/></svg>
+          <span>Capture</span>
+        </button>
         <button type="button" class="sm" data-act="focus" title="Bring this account's browser window to front">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M9 3v18"/></svg>
           <span>Focus</span>
@@ -1794,7 +1816,26 @@
     </div>
     <div class="peek-img-wrap" id="peekImgWrap">
       <div class="peek-status" id="peekStatus">Capturing screenshot…</div>
-      <img id="peekImg" alt="Live browser preview" hidden>
+      <img id="peekImg" alt="Browser screenshot. Enable click mode to send manual clicks to this browser page." hidden>
+    </div>
+    <div class="peek-controls" aria-label="Manual browser controls">
+      <div class="peek-control-row">
+        <button type="button" class="sm" id="peekClickModeBtn" aria-pressed="false">Enable Click Mode</button>
+        <span class="peek-control-hint">When enabled, click the screenshot to send one manual click to the same position in this account's browser.</span>
+      </div>
+      <div class="peek-control-row">
+        <input id="peekTypeInput" type="text" maxlength="1000" placeholder="Type text into the focused browser field" aria-label="Text to type into the browser">
+        <button type="button" class="sm" id="peekTypeBtn">Type</button>
+        <select id="peekKeySelect" aria-label="Key to press in the browser">
+          <option value="Tab">Tab</option><option value="Enter">Enter</option><option value="Backspace">Backspace</option>
+          <option value="Delete">Delete</option><option value="Escape">Escape</option><option value="Space">Space</option>
+          <option value="ArrowLeft">Left Arrow</option><option value="ArrowRight">Right Arrow</option>
+          <option value="ArrowUp">Up Arrow</option><option value="ArrowDown">Down Arrow</option>
+          <option value="Home">Home</option><option value="End">End</option>
+        </select>
+        <button type="button" class="sm" id="peekKeyBtn">Press Key</button>
+      </div>
+      <div class="peek-interaction-status" id="peekInteractionStatus" role="status">Capture a browser page to enable manual controls.</div>
     </div>
     <pre class="peek-ocr" id="peekOcrText" hidden></pre>
   </div>
@@ -2589,6 +2630,7 @@
     goLiveBtn.disabled = a.state !== "standby";
     node.querySelector("[data-act=stop]").disabled = !active;
     node.querySelector("[data-act=peek]").disabled = !hasBrowser;
+    node.querySelector("[data-act=capture]").disabled = !hasBrowser;
     node.querySelector("[data-act=focus]").disabled = !hasBrowser;
     node.querySelector("[data-act=resume]").disabled = !hasBrowser;
     node.querySelector("[data-act=reload]").disabled = !hasBrowser;
@@ -2775,6 +2817,27 @@
 
   // ---------- Live Peek Screenshot Modal & Sound Chime ----------
   let peekAccountName = null;
+  let peekViewport = null;
+  let peekManualClickEnabled = false;
+  let peekInteractionBusy = false;
+  function updatePeekControls() {
+    const ready = Boolean(peekAccountName && peekViewport && !peekInteractionBusy);
+    $("#peekClickModeBtn").disabled = !ready;
+    $("#peekTypeInput").disabled = !ready;
+    $("#peekTypeBtn").disabled = !ready;
+    $("#peekKeySelect").disabled = !ready;
+    $("#peekKeyBtn").disabled = !ready;
+  }
+  function setPeekClickMode(enabled) {
+    peekManualClickEnabled = Boolean(enabled);
+    const button = $("#peekClickModeBtn");
+    button.textContent = peekManualClickEnabled ? "Click Mode: On" : "Enable Click Mode";
+    button.setAttribute("aria-pressed", String(peekManualClickEnabled));
+    $("#peekImg").classList.toggle("manual-click-enabled", peekManualClickEnabled);
+    $("#peekInteractionStatus").textContent = peekManualClickEnabled
+      ? "Click Mode is on. Click a point in this screenshot to send a manual browser click there."
+      : "Click Mode is off. Enable it before clicking the screenshot to control the browser.";
+  }
   function playChime() {
     try {
       const ctx = new (window.AudioContext || window.webkitAudioContext)();
@@ -2797,11 +2860,17 @@
   function closePeekModal() {
     $("#peekModal").classList.remove("open");
     peekAccountName = null;
+    peekViewport = null;
+    peekInteractionBusy = false;
+    setPeekClickMode(false);
+    updatePeekControls();
   }
 
   async function refreshPeek() {
     if (!peekAccountName) return;
     const name = peekAccountName;
+    peekViewport = null;
+    updatePeekControls();
     $("#peekRefreshBtn").disabled = true;
     $("#peekOcrBtn").disabled = true;
     $("#peekOcrText").hidden = true;
@@ -2810,6 +2879,10 @@
     try {
       const res = await api("POST", `/api/accounts/${encodeURIComponent(name)}/peek`);
       if (peekAccountName !== name) return;
+      if (!res.viewport || !Number(res.viewport.width) || !Number(res.viewport.height)) {
+        throw new Error("Browser viewport dimensions were not returned. Restart the account and try again.");
+      }
+      peekViewport = { width: Number(res.viewport.width), height: Number(res.viewport.height) };
       const img = $("#peekImg");
       img.src = res.image;
       img.hidden = false;
@@ -2821,23 +2894,90 @@
       $("#peekStatus").hidden = false;
       $("#peekStatus").textContent = `Could not capture screenshot: ${error.message}`;
       $("#peekMeta").textContent = "Capture failed";
+      $("#peekInteractionStatus").textContent = "Screenshot unavailable; manual browser controls are disabled.";
     } finally {
       $("#peekRefreshBtn").disabled = false;
       $("#peekOcrBtn").disabled = false;
+      updatePeekControls();
     }
   }
 
-  function openPeekModal(name) {
+  function openPeekModal(name, { manualClick = false } = {}) {
     peekAccountName = name;
+    peekViewport = null;
+    peekInteractionBusy = false;
     $("#peekTitle").textContent = `Live Peek — ${name}`;
     $("#peekImg").hidden = true;
     $("#peekStatus").hidden = false;
     $("#peekStatus").textContent = "Capturing screenshot…";
     $("#peekOcrText").hidden = true;
     $("#peekOcrText").textContent = "";
+    $("#peekTypeInput").value = "";
+    setPeekClickMode(manualClick);
+    updatePeekControls();
     $("#peekModal").classList.add("open");
     void refreshPeek();
   }
+
+  async function sendManualInteraction(action, data = {}) {
+    if (!peekAccountName || !peekViewport || peekInteractionBusy) return false;
+    const name = peekAccountName;
+    peekInteractionBusy = true;
+    updatePeekControls();
+    $("#peekInteractionStatus").textContent = action === "click"
+      ? `Sending manual click at (${data.x}, ${data.y})…`
+      : action === "type"
+        ? "Typing the text you entered into the browser…"
+        : `Sending ${data.key} to the browser…`;
+    try {
+      await api("POST", `/api/accounts/${encodeURIComponent(name)}/interaction`, { action, ...data });
+      if (peekAccountName !== name) return false;
+      if (action === "click") {
+        $("#peekInteractionStatus").textContent = `Manual click sent at browser position (${data.x}, ${data.y}). Refreshing screenshot…`;
+        toast(`Manual browser click sent at (${data.x}, ${data.y}).`, "ok", 2200);
+      } else if (action === "type") {
+        $("#peekInteractionStatus").textContent = `Typed ${data.text.length} characters into ${name}'s browser. Refreshing screenshot…`;
+        toast("Text sent to the focused browser field.", "ok", 2200);
+        $("#peekTypeInput").value = "";
+      } else {
+        $("#peekInteractionStatus").textContent = `Sent ${data.key} to ${name}'s browser. Refreshing screenshot…`;
+        toast(`Sent ${data.key} to the browser.`, "ok", 2200);
+      }
+      await refreshPeek();
+      return true;
+    } catch (error) {
+      if (peekAccountName === name) {
+        $("#peekInteractionStatus").textContent = `Manual browser input failed: ${error.message}`;
+        toast(error.message, "err");
+      }
+      return false;
+    } finally {
+      peekInteractionBusy = false;
+      updatePeekControls();
+    }
+  }
+
+  $("#peekClickModeBtn").onclick = () => setPeekClickMode(!peekManualClickEnabled);
+  $("#peekImg").addEventListener("click", (event) => {
+    if (!peekManualClickEnabled || !peekViewport || peekInteractionBusy) return;
+    const rect = event.currentTarget.getBoundingClientRect();
+    if (!rect.width || !rect.height) return;
+    const x = Math.min(peekViewport.width - 1, Math.max(0, Math.floor(((event.clientX - rect.left) / rect.width) * peekViewport.width)));
+    const y = Math.min(peekViewport.height - 1, Math.max(0, Math.floor(((event.clientY - rect.top) / rect.height) * peekViewport.height)));
+    void sendManualInteraction("click", { x, y });
+  });
+  $("#peekTypeBtn").onclick = () => {
+    const text = $("#peekTypeInput").value;
+    if (!text) return toast("Enter text to type into the browser.", "warn");
+    void sendManualInteraction("type", { text });
+  };
+  $("#peekTypeInput").addEventListener("keydown", (event) => {
+    if (event.key === "Enter") {
+      event.preventDefault();
+      $("#peekTypeBtn").click();
+    }
+  });
+  $("#peekKeyBtn").onclick = () => void sendManualInteraction("key", { key: $("#peekKeySelect").value });
 
   async function readPeekText() {
     if (!peekAccountName) return;
@@ -2906,6 +3046,7 @@
     try {
       if (action === "edit") return editAccount(name);
       if (action === "peek") return openPeekModal(name);
+      if (action === "capture") return openPeekModal(name, { manualClick: true });
       if (action === "clear-session") {
         const ok = await confirmDialog({
           title: `Clear session for "${name}"?`,

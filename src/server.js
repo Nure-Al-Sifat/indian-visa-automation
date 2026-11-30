@@ -148,6 +148,8 @@ let nextPeekId = 1;
 const pendingPeeks = new Map();
 let nextOcrId = 1;
 const pendingOcr = new Map();
+let nextInteractionId = 1;
+const pendingInteractions = new Map();
 
 function getAccountRole(name) {
   const role = settings.accountRoles?.[name];
@@ -385,6 +387,15 @@ function handleRunnerMessage(runner, message) {
       if (pending) {
         clearTimeout(pending.timer);
         pendingOcr.delete(message.id);
+        pending.resolve(message);
+      }
+      return;
+    }
+    case "interaction-result": {
+      const pending = pendingInteractions.get(message.id);
+      if (pending) {
+        clearTimeout(pending.timer);
+        pendingInteractions.delete(message.id);
         pending.resolve(message);
       }
       return;
@@ -720,6 +731,26 @@ function requestOcr(name) {
     } catch (error) {
       clearTimeout(timer);
       pendingOcr.delete(id);
+      resolve({ ok: false, error: error.message });
+    }
+  });
+}
+
+function requestInteraction(name, action) {
+  const runner = runnerFor(name);
+  if (!runner.child) return Promise.resolve({ ok: false, error: `${name} is not running.` });
+  const id = nextInteractionId++;
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => {
+      pendingInteractions.delete(id);
+      resolve({ ok: false, error: `Timed out sending the manual browser input to ${name}.` });
+    }, 10_000);
+    pendingInteractions.set(id, { resolve, timer });
+    try {
+      runner.child.send({ type: "interaction", id, ...action });
+    } catch (error) {
+      clearTimeout(timer);
+      pendingInteractions.delete(id);
       resolve({ ok: false, error: error.message });
     }
   });
@@ -1374,6 +1405,26 @@ async function handle(req, res) {
     }
     if (req.method === "POST" && action === "ocr") {
       const result = await requestOcr(name);
+      return sendJson(res, result.ok ? 200 : 400, result);
+    }
+    if (req.method === "POST" && action === "interaction") {
+      const body = await readJsonBody(req);
+      let input;
+      if (body.action === "click") {
+        const x = Number(body.x);
+        const y = Number(body.y);
+        if (!Number.isFinite(x) || !Number.isFinite(y)) return sendJson(res, 400, { ok: false, error: "Click coordinates must be finite numbers." });
+        input = { action: "click", x, y };
+      } else if (body.action === "type") {
+        const text = String(body.text ?? "");
+        if (!text || text.length > 1000) return sendJson(res, 400, { ok: false, error: "Enter 1–1000 characters to type into the browser." });
+        input = { action: "type", text };
+      } else if (body.action === "key") {
+        input = { action: "key", key: String(body.key || "") };
+      } else {
+        return sendJson(res, 400, { ok: false, error: "Unsupported manual browser action." });
+      }
+      const result = await requestInteraction(name, input);
       return sendJson(res, result.ok ? 200 : 400, result);
     }
     if (req.method === "POST" && action === "go-live") {
