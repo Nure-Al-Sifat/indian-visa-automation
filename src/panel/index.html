@@ -2775,6 +2775,11 @@
                   value="4371"
                   style="width: 90px"
               /></label>
+              <label
+                style="display: flex; gap: 6px; align-items: center"
+                title="Off: the phone number alone decides which account an SMS belongs to."
+                ><input type="checkbox" id="smsRequireToken" /> Require token</label
+              >
               <button type="button" class="btn sm" id="smsApplyBtn">
                 Apply
               </button>
@@ -2798,7 +2803,7 @@
             >
               <select id="smsTokenAccount"></select>
               <button type="button" class="btn sm" id="smsCreateTokenBtn">
-                Create token
+                Create token (optional)
               </button>
             </div>
             <div
@@ -5870,11 +5875,17 @@
           if (document.activeElement !== $("#smsPort"))
             $("#smsPort").value = String(s.port);
           $("#smsEnabled").checked = Boolean(s.enabled);
+          $("#smsRequireToken").checked = Boolean(s.requireToken);
           $("#smsError").textContent = s.error || "";
           const panelUrl = `${location.origin}/api/sms/incoming`;
-          const hosted = !/^(127.|localhost$|[::1]$)/.test(location.hostname);
+          const hosted = !/^(127\.|localhost$|\[::1\]$)/.test(location.hostname);
           const panelLine = `<div style="margin-bottom:6px"><b>Endpoint on this panel's address</b>${hosted ? " (use this for a hosted panel)" : ""}:<div style="display:flex;gap:6px;align-items:center;margin-top:3px"><code>POST ${esc(panelUrl)}</code>${copyBtn(panelUrl)}</div>${location.protocol === "http:" && hosted ? `<div style="color:#9a5b00;margin-top:3px">⚠ http: the token travels unencrypted. Use an https address if you can.</div>` : ""}</div>`;
+          // One address per account phone: the number in the address is all it needs.
+          const perNumber = s.requireToken
+            ? ""
+            : `<div style="margin-bottom:6px"><b>Per phone</b> (no token needed; the number decides the account):<div style="display:flex;gap:6px;align-items:center;margin-top:3px"><code>POST ${esc(location.origin)}/api/sms/incoming/01XXXXXXXXX</code>${copyBtn(`${location.origin}/api/sms/incoming/01XXXXXXXXX`)}</div><div style="opacity:.75;margin-top:3px">Replace 01XXXXXXXXX with that phone's own number. Body (JSON): {"from": "&lt;sender&gt;", "message": "&lt;SMS text&gt;"}. Accepted numbers: ${[...accounts.values()].map((a) => `${esc(a.name)} ${esc(a.contact)}`).join(" · ") || "none yet"}.</div></div>`;
           $("#smsUrls").innerHTML =
+            perNumber +
             panelLine +
             (s.listening
               ? `<div><b>Endpoint for the phone app</b> (same Wi-Fi as this computer):</div>${(s.urls.length ? s.urls : [s.localUrl]).map((u) => `<div style="display:flex;gap:6px;align-items:center;margin-top:3px"><code>POST ${esc(u)}</code>${copyBtn(u)}</div>`).join("")}<div style="opacity:.75;margin-top:3px">Phone on mobile data? Point a tunnel (Cloudflare Tunnel / ngrok) at ${esc(s.localUrl.replace("/api/sms/incoming", ""))} and use its https address + /api/sms/incoming.</div>`
@@ -5936,6 +5947,7 @@
             const result = await api("POST", "/api/settings", {
               smsReceiverEnabled: $("#smsEnabled").checked,
               smsPort: Number($("#smsPort").value),
+              smsRequireToken: $("#smsRequireToken").checked,
             });
             renderSystemStatus(result);
             setTimeout(() => loadSms().catch(() => {}), 600);
@@ -5956,7 +5968,7 @@
           try {
             const result = await api("POST", "/api/sms/tokens", { account });
             renderSms(result.status);
-            const hostedPanel = !/^(127.|localhost$|[::1]$)/.test(
+            const hostedPanel = !/^(127\.|localhost$|\[::1\]$)/.test(
               location.hostname,
             );
             const url =
@@ -6093,6 +6105,119 @@
             }
           };
         }
+
+        // ---------- CAPTCHA alert ----------
+        // A Cloudflare check often passes by itself. If it is still waiting
+        // 5 seconds after it appeared, call the operator: sound, highlighted
+        // card, tab title, desktop notification, and the account's Live Peek
+        // with the Done button. The operator does the click.
+        const CAPTCHA_ALERT_DELAY_MS = 5_000;
+        const CAPTCHA_REMIND_MS = 20_000;
+        const captchaSeenAt = new Map(); // account -> when the wait was first seen
+        const captchaAlertedAt = new Map(); // account -> when the operator was last alerted
+        const baseDocumentTitle = document.title;
+
+        function captchaWaitingNames() {
+          return [...captchaAlertedAt.keys()];
+        }
+
+        function updateCaptchaTitle() {
+          const names = captchaWaitingNames();
+          document.title = names.length
+            ? `⚠ CAPTCHA: ${names.join(", ")} — ${baseDocumentTitle}`
+            : baseDocumentTitle;
+        }
+
+        function setCaptchaHighlight(name, on) {
+          const node = cards.get(name);
+          if (!node) return;
+          node.style.outline = on ? "3px solid #f0a020" : "";
+          node.style.outlineOffset = on ? "2px" : "";
+        }
+
+        function showCaptchaNotification(name) {
+          try {
+            if (!("Notification" in window) || Notification.permission !== "granted") return;
+            const note = new Notification(`CAPTCHA waiting: ${name}`, {
+              body: "The Cloudflare check did not pass by itself. Open the panel and click Done.",
+              tag: `ivac-captcha-${name}`,
+              requireInteraction: true,
+            });
+            note.onclick = () => {
+              window.focus();
+              openPeekModal(name);
+              note.close();
+            };
+          } catch {}
+        }
+
+        function alertCaptcha(name, { reminder = false } = {}) {
+          captchaAlertedAt.set(name, Date.now());
+          playChime();
+          setTimeout(playChime, 700);
+          setCaptchaHighlight(name, true);
+          updateCaptchaTitle();
+          if (reminder) return;
+          toast(
+            `⚠ ${name}: the CAPTCHA did not pass by itself in 5 seconds. Click Done in Live Peek.`,
+            "warn",
+            12000,
+          );
+          showCaptchaNotification(name);
+          // Open this account's Peek unless the operator is already looking at another one.
+          const peekOpen = $("#peekModal").classList.contains("open");
+          if (!peekOpen) {
+            openPeekModal(name);
+          } else if (peekAccountName !== name) {
+            toast(`Also waiting: ${name} (open its Peek after this one).`, "warn", 8000);
+          }
+          cards.get(name)?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+        }
+
+        function clearCaptchaAlert(name) {
+          const wasAlerted = captchaAlertedAt.has(name);
+          captchaSeenAt.delete(name);
+          captchaAlertedAt.delete(name);
+          if (wasAlerted) {
+            setCaptchaHighlight(name, false);
+            updateCaptchaTitle();
+          }
+        }
+
+        function checkCaptchaAlerts() {
+          const now = Date.now();
+          for (const name of [...captchaSeenAt.keys()]) {
+            if (!accounts.has(name)) clearCaptchaAlert(name);
+          }
+          for (const [name, a] of accounts) {
+            if (!a.active || !isWaitingForCloudflare(a)) {
+              clearCaptchaAlert(name);
+              continue;
+            }
+            if (!captchaSeenAt.has(name)) captchaSeenAt.set(name, now);
+            const lastAlert = captchaAlertedAt.get(name);
+            if (lastAlert === undefined) {
+              if (now - captchaSeenAt.get(name) >= CAPTCHA_ALERT_DELAY_MS) alertCaptcha(name);
+            } else if (now - lastAlert >= CAPTCHA_REMIND_MS) {
+              alertCaptcha(name, { reminder: true });
+            }
+          }
+        }
+        setInterval(checkCaptchaAlerts, 1000);
+
+        // Desktop notifications need the operator's permission once (asked on
+        // the first click in the panel; works on https or this computer).
+        document.addEventListener(
+          "click",
+          () => {
+            try {
+              if ("Notification" in window && Notification.permission === "default") {
+                Notification.requestPermission().catch(() => {});
+              }
+            } catch {}
+          },
+          { once: true },
+        );
 
         setInterval(() => {
           renderOtpBar();
