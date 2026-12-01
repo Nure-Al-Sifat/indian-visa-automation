@@ -18,7 +18,7 @@ import { parseAccounts, safeAccountName } from "./accounts.js";
 import { maskProxy, parseProxy, resolveProxy, describeProxy } from "./proxy.js";
 import { SmsTokens, extractOtp, latestUnusedOtp, maskOtp, normalizeBdNumber, openSmsStore } from "./sms.js";
 import { createSmsHandler, createSmsReceiver, isSmsPath, lanAddresses } from "./sms-receiver.js";
-import { BrowserPool, cleanAccountSession } from "./browser-pool.js";
+import { BrowserPool, cleanAccountSession, discoverExtensionsSync } from "./browser-pool.js";
 import { CircuitBreaker } from "./circuit-breaker.js";
 import { CREDENTIALS_PATH, DATA_DIR, DOC_ROOT, LOGS_ROOT, SESSIONS_ROOT, USER_DATA_ROOT, DATA_DIR_FROM_ENV, carryOverIntoDataDir, storageInfo } from "./data-paths.js";
 import { SessionLogger } from "./session-logger.js";
@@ -38,6 +38,7 @@ const PROJECT_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), 
 const SETTINGS_PATH = path.join(DATA_DIR, "panel-settings.json");
 const CUSTOM_RUNNER = Boolean(process.env.IVAC_RUNNER);
 const RUNNER_PATH = process.env.IVAC_RUNNER ? path.resolve(process.env.IVAC_RUNNER) : path.join(PROJECT_ROOT, "src", "index.js");
+const EXTENSIONS_ROOT = process.env.IVAC_EXTENSIONS_ROOT ? path.resolve(process.env.IVAC_EXTENSIONS_ROOT) : path.join(PROJECT_ROOT, "extensions");
 const PANEL_HTML = path.join(PROJECT_ROOT, "src", "panel", "index.html");
 const IS_CONTAINER = existsSync("/.dockerenv") || Boolean(process.env.DOCKER_CONTAINER || process.env.KUBERNETES_SERVICE_HOST);
 
@@ -133,6 +134,7 @@ const settings = {
   journalMode: process.env.IVAC_JOURNAL_MODE === "full" ? "full" : "on-demand",
   circuitBreakerEnabled: process.env.IVAC_CIRCUIT_BREAKER !== "0",
   headless: process.env.IVAC_HEADLESS === "1" || (process.env.IVAC_HEADLESS !== "0" && HAS_NO_DISPLAY),
+  extensionsEnabled: process.env.IVAC_EXTENSIONS_ENABLED === "1",
   radarIntervalSeconds: Math.max(3, Number(process.env.IVAC_RADAR_INTERVAL_SECONDS || 10)),
   accountRoles: {},
   // Used by accounts that have no proxy of their own; empty means direct.
@@ -224,6 +226,7 @@ function applySettingsUpdate(patch = {}, { persist = true } = {}) {
   if (patch.journalMode === "full" || patch.journalMode === "on-demand") settings.journalMode = patch.journalMode;
   if (patch.circuitBreakerEnabled !== undefined) settings.circuitBreakerEnabled = Boolean(patch.circuitBreakerEnabled);
   if (patch.headless !== undefined) settings.headless = Boolean(patch.headless);
+  if (patch.extensionsEnabled !== undefined) settings.extensionsEnabled = Boolean(patch.extensionsEnabled);
   if (patch.radarIntervalSeconds !== undefined && !Number.isNaN(Number(patch.radarIntervalSeconds))) {
     settings.radarIntervalSeconds = Math.max(3, Math.min(60, Math.round(Number(patch.radarIntervalSeconds))));
   }
@@ -543,7 +546,7 @@ async function launchRunnerProcess(name) {
   runner.captcha = null;
 
   const runRole = getAccountRole(name);
-  const usePool = settings.poolMode && !CUSTOM_RUNNER;
+  const usePool = settings.poolMode && !CUSTOM_RUNNER && !settings.extensionsEnabled;
   sessionLogger.startSession(name, {
     role: runRole,
     poolMode: usePool,
@@ -576,7 +579,13 @@ async function launchRunnerProcess(name) {
       return;
     }
   } else {
-    addLog(runner, "info", "Starting dedicated browser process...");
+    addLog(
+      runner,
+      "info",
+      settings.extensionsEnabled
+        ? "Extensions enabled: starting dedicated persistent browser profile..."
+        : "Starting dedicated browser process...",
+    );
   }
 
   const child = spawn(process.execPath, [RUNNER_PATH], {
@@ -589,6 +598,8 @@ async function launchRunnerProcess(name) {
       IVAC_BLOCK_ASSETS: settings.blockAssets ? "1" : "0",
       IVAC_JOURNAL_MODE: settings.journalMode,
       IVAC_HEADLESS: settings.headless ? "1" : "0",
+      IVAC_EXTENSIONS_ENABLED: settings.extensionsEnabled ? "1" : "0",
+      IVAC_EXTENSIONS_ROOT: EXTENSIONS_ROOT,
       IVAC_RUN_MODE: runRole,
       IVAC_RADAR_INTERVAL_MS: String(settings.radarIntervalSeconds * 1000),
       IVAC_DEFAULT_PROXY: settings.defaultProxy,
@@ -937,6 +948,7 @@ function systemStatus() {
     runningCount: runningCount(),
     queuedCount: launchQueue.length,
     vncAvailable: Boolean(vncEnabled),
+    extensions: discoverExtensionsSync(EXTENSIONS_ROOT).map((ext) => ext.name),
   };
 }
 

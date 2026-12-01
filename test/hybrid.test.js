@@ -9,8 +9,10 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   BrowserPool,
+  buildChromeArgs,
   calculateAccountFingerprint,
   cleanAccountSession,
+  discoverExtensions,
   fingerprintFilePath,
   reconcileAccountSession,
   saveAccountFingerprint,
@@ -649,6 +651,34 @@ test("panel server serves noVNC static files and proxies /websockify binary fram
     child.kill("SIGTERM");
     await new Promise((r) => child.once("exit", r));
     await new Promise((r) => mockVnc.close(r));
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("discoverExtensions finds unpacked extensions and buildChromeArgs enables/loads them", async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), "ivac-ext-"));
+  try {
+    const extA = path.join(dir, "ext-alpha");
+    const extB = path.join(dir, "not-an-ext");
+    await mkdir(extA, { recursive: true });
+    await mkdir(extB, { recursive: true });
+    await writeFile(path.join(extA, "manifest.json"), JSON.stringify({ manifest_version: 3, name: "Alpha", version: "1.0" }));
+
+    const found = await discoverExtensions(dir);
+    assert.deepEqual(found, [{ name: "ext-alpha", path: extA }]);
+
+    const defaultArgs = buildChromeArgs();
+    assert.equal(defaultArgs.includes("--disable-extensions"), true);
+
+    const enabledNoPaths = buildChromeArgs({ allowExtensions: true, extensionPaths: [] });
+    assert.equal(enabledNoPaths.includes("--disable-extensions"), false);
+
+    const enabledWithPaths = buildChromeArgs({ allowExtensions: true, extensionPaths: [extA] });
+    assert.equal(enabledWithPaths.includes("--disable-extensions"), false);
+    assert.equal(enabledWithPaths.includes("--disable-features=DisableLoadExtensionCommandLineSwitch"), true);
+    assert.equal(enabledWithPaths.includes(`--load-extension=${extA}`), true);
+    assert.equal(enabledWithPaths.includes(`--disable-extensions-except=${extA}`), true);
+  } finally {
     await rm(dir, { recursive: true, force: true });
   }
 });

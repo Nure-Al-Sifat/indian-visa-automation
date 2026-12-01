@@ -2,7 +2,7 @@
 // Runs multiple isolated BrowserContexts inside shared Chrome server processes
 // to reduce RAM and disk overhead dramatically while keeping every account's
 // cookies, localStorage, and navigation state 100% isolated.
-import { existsSync } from "node:fs";
+import { existsSync, readdirSync } from "node:fs";
 import { access, mkdir, readFile, readdir, rm, stat, unlink, writeFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import path from "node:path";
@@ -46,6 +46,58 @@ export const LIGHTWEIGHT_CHROME_ARGS = [
       ]
     : []),
 ];
+
+export function discoverExtensionsSync(extensionsRoot) {
+  if (!extensionsRoot) return [];
+  const root = path.resolve(extensionsRoot);
+  if (!existsSync(root)) return [];
+
+  if (existsSync(path.join(root, "manifest.json"))) {
+    return [{ name: path.basename(root), path: root }];
+  }
+
+  let entries = [];
+  try {
+    entries = readdirSync(root, { withFileTypes: true });
+  } catch {
+    return [];
+  }
+
+  const found = [];
+  for (const entry of entries) {
+    if (!entry.isDirectory()) continue;
+    const extDir = path.join(root, entry.name);
+    if (existsSync(path.join(extDir, "manifest.json"))) {
+      found.push({ name: entry.name, path: extDir });
+    }
+  }
+  found.sort((a, b) => a.name.localeCompare(b.name));
+  return found;
+}
+
+export async function discoverExtensions(extensionsRoot) {
+  return discoverExtensionsSync(extensionsRoot);
+}
+
+export function buildChromeArgs({ allowExtensions = false, extensionPaths = [] } = {}) {
+  const validPaths = (extensionPaths || []).map((p) => String(p || "").trim()).filter(Boolean);
+  const enableExt = Boolean(allowExtensions || validPaths.length > 0);
+  const baseArgs = enableExt
+    ? LIGHTWEIGHT_CHROME_ARGS.filter((arg) => arg !== "--disable-extensions")
+    : [...LIGHTWEIGHT_CHROME_ARGS];
+
+  if (!enableExt || validPaths.length === 0) {
+    return baseArgs;
+  }
+
+  const joined = validPaths.join(",");
+  return [
+    ...baseArgs,
+    "--disable-features=DisableLoadExtensionCommandLineSwitch",
+    `--disable-extensions-except=${joined}`,
+    `--load-extension=${joined}`,
+  ];
+}
 
 export function shouldBlockRequest(resourceType, url) {
   if (!url) return false;

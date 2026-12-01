@@ -22,7 +22,8 @@ import { parseAccounts, planAccountRuns, safeAccountName } from "./accounts.js";
 import { checkRoute, decideOnFailure, describeProxy, resolveProxy, toPlaywrightProxy } from "./proxy.js";
 import { startCaptchaWatch } from "./captcha-watch.js";
 import {
-  LIGHTWEIGHT_CHROME_ARGS,
+  buildChromeArgs,
+  discoverExtensions,
   installLightweightRouting,
   loadExistingSessionPath,
   reconcileAccountSession,
@@ -649,13 +650,26 @@ async function main() {
     const hasNoDisplay = process.platform === "linux" && !process.env.DISPLAY && !process.env.WAYLAND_DISPLAY;
     const headless = process.env.IVAC_HEADLESS === "1" || (process.env.IVAC_HEADLESS !== "0" && hasNoDisplay);
     const channel = resolveChromeChannel();
+    const extensionsEnabled = process.env.IVAC_EXTENSIONS_ENABLED === "1";
+    const extensionsRoot = process.env.IVAC_EXTENSIONS_ROOT
+      ? path.resolve(process.env.IVAC_EXTENSIONS_ROOT)
+      : path.join(PROJECT_ROOT, "extensions");
+    const loadedExtensions = extensionsEnabled ? await discoverExtensions(extensionsRoot) : [];
+    const extensionPaths = loadedExtensions.map((ext) => ext.path);
+    if (extensionsEnabled) {
+      log.info(
+        loadedExtensions.length
+          ? `Extensions enabled (${loadedExtensions.length}): ${loadedExtensions.map((e) => e.name).join(", ")}`
+          : `Extensions enabled (place unpacked extension folders in ${extensionsRoot}).`,
+      );
+    }
     return chromium.launchPersistentContext(BROWSER_DATA_PATH, {
       ...(channel ? { channel } : {}),
       headless,
       viewport: null,
       ...(proxyOption ? { proxy: proxyOption } : {}),
       args: [
-        ...LIGHTWEIGHT_CHROME_ARGS,
+        ...buildChromeArgs({ allowExtensions: extensionsEnabled, extensionPaths }),
         ...(headless ? ["--window-size=1280,800"] : []),
       ],
     });

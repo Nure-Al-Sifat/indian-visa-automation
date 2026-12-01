@@ -2615,6 +2615,10 @@
                   ><input type="checkbox" id="setHeadless" /> Headless
                   Browser</label
                 >
+                <label
+                  ><input type="checkbox" id="setExtensionsEnabled" /> Enable
+                  Chrome Extensions (<span id="extensionsStatusHint">0</span>)</label
+                >
               </div>
               <div class="settings-nums">
                 <div style="grid-column: 1/-1">
@@ -5657,6 +5661,7 @@
           $("#setOnDemandJournal").checked = s.journalMode !== "full";
           $("#setCbEnabled").checked = Boolean(s.circuitBreakerEnabled);
           $("#setHeadless").checked = Boolean(s.headless);
+          $("#setExtensionsEnabled").checked = Boolean(s.extensionsEnabled);
           $("#setDefaultProxy").value = s.defaultProxy || "";
           $("#setProxyOnFail").value =
             s.proxyOnFail === "direct" ? "direct" : "stop";
@@ -5665,6 +5670,15 @@
         function renderSystemStatus(update) {
           if (update) {
             if (update.settings) systemState.settings = update.settings;
+            if (Array.isArray(update.extensions)) {
+              systemState.extensions = update.extensions;
+              const hintEl = $("#extensionsStatusHint");
+              if (hintEl) {
+                hintEl.textContent = update.extensions.length
+                  ? `${update.extensions.length}: ${update.extensions.join(", ")}`
+                  : "0 in extensions/";
+              }
+            }
             if (update.circuitBreaker)
               systemState.circuitBreaker = update.circuitBreaker;
             if (update.pool) systemState.pool = update.pool;
@@ -5791,6 +5805,9 @@
               systemState.settings.circuitBreakerEnabled,
             );
             $("#setHeadless").checked = Boolean(systemState.settings.headless);
+            $("#setExtensionsEnabled").checked = Boolean(
+              systemState.settings.extensionsEnabled,
+            );
             $("#setDefaultProxy").value =
               systemState.settings.defaultProxy || "";
             $("#setProxyOnFail").value =
@@ -5812,6 +5829,7 @@
                 : "full",
               circuitBreakerEnabled: $("#setCbEnabled").checked,
               headless: $("#setHeadless").checked,
+              extensionsEnabled: $("#setExtensionsEnabled").checked,
               defaultProxy: $("#setDefaultProxy").value.trim(),
               proxyOnFail: $("#setProxyOnFail").value,
             });
