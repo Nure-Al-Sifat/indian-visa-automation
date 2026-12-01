@@ -2173,6 +2173,7 @@
         ></div>
       </div>
       <div class="notice" id="legacyNotice"></div>
+      <div class="notice" id="storageNotice"></div>
 
       <!-- Summary KPI Strip -->
       <section class="stats-grid" aria-label="Booking overview">
@@ -6068,10 +6069,24 @@
           }
         });
 
+        // Warns when account data would be lost on the next redeploy.
+        function renderStorageNotice(storage) {
+          const notice = $("#storageNotice");
+          if (!notice || !storage) return;
+          if (storage.persistent === false) {
+            notice.className = "notice show";
+            notice.textContent = `⚠ Account data (${storage.dataDir}) is not on a persistent volume: the next redeploy will delete all accounts, PDFs and SMS. Add a volume mounted at /data, set IVAC_DATA_DIR=/data, then redeploy.`;
+          } else {
+            notice.className = "notice";
+            notice.textContent = "";
+          }
+        }
+
         async function loadState() {
           const state = await fetch("/api/state").then((r) => r.json());
           staggerSeconds = state.staggerSeconds;
           renderSystemStatus(state);
+          renderStorageNotice(state.storage);
           const notice = $("#legacyNotice");
           if (state.legacy) {
             notice.className = "notice show";
@@ -6112,6 +6127,7 @@
             } else if (message.type === "system") {
               renderSystemStatus(message);
               if (message.sms) renderSms(message.sms);
+              if (message.storage) renderStorageNotice(message.storage);
               for (const [name, a] of accounts)
                 if (a.state === "scheduled") render(name);
             } else if (message.type === "portal-open") {

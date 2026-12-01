@@ -6,11 +6,12 @@ import { log } from "./logger.js";
 import { OTP_REJECTED_PATTERN, OTP_SENT_PATTERN, detectServerTrouble, gotoWithRecovery, waitOutServerTrouble } from "./resilience.js";
 import { safeAccountName } from "./accounts.js";
 import { sendToPanel } from "./panel-bridge.js";
+import { DATA_DIR, DOC_ROOT, LOGS_ROOT as DATA_LOGS_ROOT } from "./data-paths.js";
 
 const FILE_INPUT_SELECTOR = 'input[type="file"]';
 const PROJECT_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const DOC_FILE_DIR = path.join(PROJECT_ROOT, "doc_file");
-const LOGS_ROOT = path.join(PROJECT_ROOT, "logs");
+const DOC_FILE_DIR = DOC_ROOT;
+const LOGS_ROOT = DATA_LOGS_ROOT;
 const ADD_APPLICANT_LABELS = [
   "Add Applicant",
   "Add Another Applicant",
@@ -1212,7 +1213,7 @@ async function findVisibleEnabled(locator) {
 // Remembered Mission / IVAC Center choices, so the user is asked only once.
 // One file per account when several accounts run side by side.
 const PREFERENCES_USER = (process.env.IVAC_USER || "").trim() ? safeAccountName(process.env.IVAC_USER) : "";
-const PREFERENCES_PATH = path.join(PROJECT_ROOT, PREFERENCES_USER ? `booking-preferences.${PREFERENCES_USER}.json` : "booking-preferences.json");
+const PREFERENCES_PATH = path.join(DATA_DIR, PREFERENCES_USER ? `booking-preferences.${PREFERENCES_USER}.json` : "booking-preferences.json");
 
 export async function loadBookingPreferences() {
   try {
@@ -1238,7 +1239,7 @@ async function saveDropdownSnapshot(page, kind) {
     return clone.outerHTML.replace(/\d{6,}/g, (digits) => `[${digits.length} digits]`);
   }).catch(() => "");
   if (!html) return;
-  const dir = path.join(PROJECT_ROOT, "logs", "pages");
+  const dir = path.join(LOGS_ROOT, "pages");
   await mkdir(dir, { recursive: true }).catch(() => {});
   const file = path.join(dir, `dropdown-${kind.replace(/\W+/g, "-").toLowerCase()}-${Date.now()}.html`);
   await writeFile(file, html, "utf8").catch(() => {});

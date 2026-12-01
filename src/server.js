@@ -20,6 +20,7 @@ import { SmsTokens, extractOtp, latestUnusedOtp, maskOtp, normalizeBdNumber, ope
 import { createSmsHandler, createSmsReceiver, isSmsPath, lanAddresses } from "./sms-receiver.js";
 import { BrowserPool, cleanAccountSession } from "./browser-pool.js";
 import { CircuitBreaker } from "./circuit-breaker.js";
+import { CREDENTIALS_PATH, DATA_DIR, DOC_ROOT, LOGS_ROOT, SESSIONS_ROOT, USER_DATA_ROOT, DATA_DIR_FROM_ENV, carryOverIntoDataDir, storageInfo } from "./data-paths.js";
 import { SessionLogger } from "./session-logger.js";
 import {
   analyzeScreenStatus,
@@ -33,11 +34,7 @@ import {
 } from "./vision-bot.js";
 
 const PROJECT_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const CREDENTIALS_PATH = process.env.IVAC_CREDENTIALS ? path.resolve(process.env.IVAC_CREDENTIALS) : path.join(PROJECT_ROOT, "credentials.json");
-const DATA_DIR = process.env.IVAC_CREDENTIALS ? path.dirname(CREDENTIALS_PATH) : PROJECT_ROOT;
-const DOC_ROOT = process.env.IVAC_DOC_ROOT ? path.resolve(process.env.IVAC_DOC_ROOT) : path.join(PROJECT_ROOT, "doc_file");
-const SESSIONS_ROOT = process.env.IVAC_SESSIONS_ROOT ? path.resolve(process.env.IVAC_SESSIONS_ROOT) : path.join(PROJECT_ROOT, "sessions");
-const LOGS_ROOT = process.env.IVAC_LOGS_ROOT ? path.resolve(process.env.IVAC_LOGS_ROOT) : path.join(DATA_DIR, "logs");
+// Account data paths (IVAC_DATA_DIR puts them all on one persistent volume).
 const SETTINGS_PATH = path.join(DATA_DIR, "panel-settings.json");
 const CUSTOM_RUNNER = Boolean(process.env.IVAC_RUNNER);
 const RUNNER_PATH = process.env.IVAC_RUNNER ? path.resolve(process.env.IVAC_RUNNER) : path.join(PROJECT_ROOT, "src", "index.js");
@@ -928,6 +925,7 @@ function systemStatus() {
   return {
     settings: { ...settings, defaultProxy: maskProxy(settings.defaultProxy) },
     sms: smsStatus(),
+    storage: storageInfo(),
     circuitBreaker: circuitBreaker.status(),
     pool: browserPool.stats(),
     radar: getRadarSummary(),
@@ -1156,8 +1154,8 @@ async function saveAccount(form) {
   if (shouldWriteDocs || contactNumber !== existing.contactNumber || (password.trim() && password !== existing.password)) {
     await cleanAccountSession(name, {
       sessionsRoot: SESSIONS_ROOT,
-      userDataRoot: path.join(PROJECT_ROOT, "user-data"),
-      projectRoot: PROJECT_ROOT,
+      userDataRoot: USER_DATA_ROOT,
+      projectRoot: DATA_DIR,
     }).catch(() => {});
   }
   scheduleAccountBroadcast(name);
@@ -1173,8 +1171,8 @@ async function removeAccount(name) {
   await ensureSmsStore().then(() => smsTokens.revokeAccount(name)).catch(() => {});
   await cleanAccountSession(name, {
     sessionsRoot: SESSIONS_ROOT,
-    userDataRoot: path.join(PROJECT_ROOT, "user-data"),
-    projectRoot: PROJECT_ROOT,
+    userDataRoot: USER_DATA_ROOT,
+    projectRoot: DATA_DIR,
   }).catch(() => {});
   const folder = path.join(DOC_ROOT, safeAccountName(name));
   const archive = path.join(DOC_ROOT, "_removed", `${safeAccountName(name)}-${new Date().toISOString().replace(/[:.]/g, "-")}`);
@@ -1723,8 +1721,8 @@ async function handle(req, res) {
       }
       const result = await cleanAccountSession(name, {
         sessionsRoot: SESSIONS_ROOT,
-        userDataRoot: path.join(PROJECT_ROOT, "user-data"),
-        projectRoot: PROJECT_ROOT,
+        userDataRoot: USER_DATA_ROOT,
+        projectRoot: DATA_DIR,
       });
       addLog(runner, "info", "Cleared cached browser session, cookies, and booking preferences.");
       scheduleAccountBroadcast(name);
@@ -1922,6 +1920,15 @@ server.on("upgrade", (req, socket, head) => {
   socket.on("close", cleanup);
 });
 
+// First start with IVAC_DATA_DIR: bring the existing accounts along (copied, not moved).
+await mkdir(DATA_DIR, { recursive: true }).catch(() => {});
+await (DATA_DIR_FROM_ENV ? carryOverIntoDataDir() : Promise.resolve([]))
+  .then((copied) => { if (copied.length) console.log(`Copied existing account data into ${DATA_DIR}: ${copied.join(", ")}.`); })
+  .catch((error) => console.warn(`Could not copy account data into ${DATA_DIR}: ${error.message}`));
+{
+  const storage = storageInfo();
+  console.log(`Account data: ${DATA_DIR}${storage.persistent === false ? " (NOT on a persistent volume: a redeploy will delete it)" : ""}`);
+}
 await ensureSmsStore().catch((error) => console.warn(`SMS store could not open: ${error.message}`));
 await loadPanelSettings();
 void syncSmsReceiver();

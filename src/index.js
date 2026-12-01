@@ -15,6 +15,7 @@ async function reloadBookingCode() {
   booking = await import(`${BOOKING_MODULE_URL.href}?v=${Date.now()}`);
 }
 import { log } from "./logger.js";
+import { CREDENTIALS_PATH, DATA_DIR, DOC_ROOT, SESSIONS_ROOT, USER_DATA_ROOT } from "./data-paths.js";
 import { captureErrorSnapshot, startPageJournal } from "./journal.js";
 import { detectServerTrouble, gotoWithRecovery } from "./resilience.js";
 import { parseAccounts, planAccountRuns, safeAccountName } from "./accounts.js";
@@ -56,21 +57,12 @@ const PROJECT_ROOT = path.resolve(
   "..",
 );
 const PROFILE_PATH = path.join(PROJECT_ROOT, "profile.json");
-const CREDENTIALS_PATH = process.env.IVAC_CREDENTIALS
-  ? path.resolve(process.env.IVAC_CREDENTIALS)
-  : path.join(PROJECT_ROOT, "credentials.json");
-const DOC_ROOT = process.env.IVAC_DOC_ROOT
-  ? path.resolve(process.env.IVAC_DOC_ROOT)
-  : path.join(PROJECT_ROOT, "doc_file");
-const SESSIONS_ROOT = process.env.IVAC_SESSIONS_ROOT
-  ? path.resolve(process.env.IVAC_SESSIONS_ROOT)
-  : path.join(PROJECT_ROOT, "sessions");
 // Set by the multi-account launcher for each account's own window.
 const ACTIVE_USER = (process.env.IVAC_USER || "").trim() || null;
 // Every account gets its own browser profile, so logins never mix.
 const BROWSER_DATA_PATH = ACTIVE_USER
-  ? path.join(PROJECT_ROOT, "user-data", safeAccountName(ACTIVE_USER))
-  : path.join(PROJECT_ROOT, "user-data");
+  ? path.join(USER_DATA_ROOT, safeAccountName(ACTIVE_USER))
+  : USER_DATA_ROOT;
 const CHECK_INTERVAL_MS = 15_000;
 // Seconds between account windows, so the portal does not see many sign-ins
 // at once (it answers too many sign-ins with HTTP 429).
@@ -602,8 +594,8 @@ async function main() {
     const docFolder = path.join(DOC_ROOT, safeAccountName(ACTIVE_USER));
     const reconciliation = await reconcileAccountSession(ACTIVE_USER, credentials, docFolder, {
       sessionsRoot: SESSIONS_ROOT,
-      userDataRoot: path.join(PROJECT_ROOT, "user-data"),
-      projectRoot: PROJECT_ROOT,
+      userDataRoot: USER_DATA_ROOT,
+      projectRoot: DATA_DIR,
     });
     if (reconciliation.cleaned) {
       log.warn(

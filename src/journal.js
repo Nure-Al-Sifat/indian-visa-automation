@@ -13,11 +13,12 @@ import { fileURLToPath } from "node:url";
 import { detectPortalPage } from "./booking.js";
 import { log } from "./logger.js";
 import { safeAccountName } from "./accounts.js";
+import { LOGS_ROOT } from "./data-paths.js";
 
 const PROJECT_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 // Each account keeps its own journal when several run side by side.
 const JOURNAL_USER = (process.env.IVAC_USER || "").trim() ? safeAccountName(process.env.IVAC_USER) : "";
-export const JOURNAL_DIR = JOURNAL_USER ? path.join(PROJECT_ROOT, "logs", JOURNAL_USER) : path.join(PROJECT_ROOT, "logs");
+export const JOURNAL_DIR = JOURNAL_USER ? path.join(LOGS_ROOT, JOURNAL_USER) : LOGS_ROOT;
 const JOURNAL_FILE = path.join(JOURNAL_DIR, "page-journal.jsonl");
 const PAGES_DIR = path.join(JOURNAL_DIR, "pages");
 const CHECK_INTERVAL_FULL_MS = 5_000;

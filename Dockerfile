@@ -15,7 +15,11 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 COPY . .
 
 # Ensure runtime directories exist
-RUN mkdir -p doc_file sessions logs user-data
+RUN mkdir -p doc_file sessions logs user-data /data
+
+# Account data survives redeploys only on a volume: mount one at /data and
+# set IVAC_DATA_DIR=/data in the hosting settings. On the first start the
+# accounts already in /app are copied there (nothing is deleted).
 
 ENV NODE_ENV=production \
     DOCKER_CONTAINER=1 \
