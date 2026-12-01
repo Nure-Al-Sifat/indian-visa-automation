@@ -2978,19 +2978,27 @@
     $("#peekKeyBtn").disabled = !ready;
   }
   async function onCaptchaDoneClicked(accountName) {
-    let boxes = (peekAccountName === accountName && peekCaptchaBoxes.length)
-      ? peekCaptchaBoxes
-      : (lastCaptchaBoxesByAccount.get(accountName) || []);
+    if (!accountName) return;
+    let boxes = [];
 
-    if (!boxes.length && accountName) {
+    if (peekAccountName === accountName && $("#peekModal").classList.contains("open")) {
+      await refreshPeek();
+      boxes = peekCaptchaBoxes;
+    } else {
       try {
         const res = await api("POST", `/api/accounts/${encodeURIComponent(accountName)}/peek`);
         boxes = Array.isArray(res.captchaBoxes) ? res.captchaBoxes : [];
         lastCaptchaBoxesByAccount.set(accountName, boxes);
-      } catch {}
+      } catch (error) {
+        toast(`Could not check ${accountName}: ${error.message}`, "err", 3500);
+        return;
+      }
     }
 
-    if (boxes.length) {
+    if (boxes.length === 0) {
+      if (cards.has(accountName)) render(accountName);
+      toast(`Done (${accountName}) — Cloudflare / CAPTCHA cleared!`, "ok", 3500);
+    } else {
       const coords = boxes.map((b, idx) => {
         const x = Math.round(b.x);
         const y = Math.round(b.y);
@@ -3000,9 +3008,7 @@
         const cy = Math.round(b.y + b.height / 2);
         return `${boxes.length > 1 ? `#${idx + 1} ` : ""}x=${x}, y=${y}, w=${w}, h=${h} (center: ${cx}, ${cy})`;
       }).join(" | ");
-      toast(`Done (${accountName || "account"}) — CAPTCHA Square: ${coords}`, "ok", 6000);
-    } else {
-      toast(`Done (${accountName || "account"}) — No CAPTCHA square coordinate detected.`, "warn", 3500);
+      toast(`Done (${accountName}) — CAPTCHA still on screen: ${coords}`, "warn", 6000);
     }
   }
 
