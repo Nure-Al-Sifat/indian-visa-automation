@@ -1643,6 +1643,31 @@
         </div>
       </div>
 
+      <section class="card" id="smsCard" style="margin-top:16px; padding:16px;">
+        <div style="display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap; margin-bottom:10px;">
+          <div>
+            <h3 style="margin:0; font-size:15px;">📱 SMS OTP Receiver</h3>
+            <div class="sub" style="font-size:12px; opacity:.75;">An Android SMS-forwarder app on each account phone sends the IVAC SMS here; the OTP is read and filled in for that account automatically.</div>
+          </div>
+          <span id="smsStatusChip" style="font-size:12px;font-weight:700;padding:3px 10px;border-radius:999px;border:1px solid #c9d3dc">Off</span>
+        </div>
+        <div style="display:flex; gap:10px; align-items:center; flex-wrap:wrap; margin-bottom:10px;">
+          <label style="display:flex;gap:6px;align-items:center"><input type="checkbox" id="smsEnabled"> Receive SMS</label>
+          <label style="display:flex;gap:6px;align-items:center">Port <input type="number" id="smsPort" min="1024" max="65535" value="4371" style="width:90px"></label>
+          <button type="button" class="btn sm" id="smsApplyBtn">Apply</button>
+          <span id="smsError" style="color:#b3261e;font-size:12px"></span>
+        </div>
+        <div id="smsUrls" style="font-size:12px;margin-bottom:10px"></div>
+        <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap; margin-bottom:8px;">
+          <select id="smsTokenAccount"></select>
+          <button type="button" class="btn sm" id="smsCreateTokenBtn">Create token</button>
+        </div>
+        <div id="smsNewToken" hidden style="border:1px solid #f0a020;background:#fff8ec;border-radius:10px;padding:10px;margin-bottom:10px;font-size:12px"></div>
+        <div id="smsTokens" style="font-size:12px;margin-bottom:10px"></div>
+        <div style="font-weight:700;font-size:13px;margin:6px 0">Recent SMS</div>
+        <div style="overflow-x:auto"><table id="smsTable" style="width:100%;border-collapse:collapse;font-size:12px"></table></div>
+      </section>
+
       <section class="card" id="visionBotCard" style="margin-top:16px; padding:16px;">
         <div style="display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap; margin-bottom:12px;">
           <div>
@@ -1693,6 +1718,7 @@
             <span class="docCountText"></span>
             <span class="pool-tag" hidden></span>
             <span class="route-tag" style="font-size:11px;padding:1px 8px;border-radius:999px;border:1px solid #c9d3dc;white-space:nowrap"></span>
+            <span class="sms-tag" hidden style="font-size:11px;padding:1px 8px;border-radius:999px;border:1px solid #c9d3dc;white-space:nowrap"></span>
           </div>
         </div>
       </div>
@@ -2698,6 +2724,17 @@
       run?.error || planned.error || "",
     ].filter(Boolean).join(" — ");
 
+    // Latest SMS for this account.
+    const smsTag = $(".sms-tag", node);
+    if (a.lastSms) {
+      const s = a.lastSms;
+      smsTag.hidden = false;
+      smsTag.textContent = `📱 ${s.otp || "SMS"} · ${fmtTime(s.arrivedAt)}${s.delivered ? " ✓ filled" : ""}`;
+      smsTag.title = s.message;
+    } else {
+      smsTag.hidden = true;
+    }
+
     const poolTag = $(".pool-tag", node);
     if (a.browserId) {
       poolTag.hidden = false;
@@ -3567,6 +3604,117 @@
     }
   };
 
+  // ---------- SMS receiver ----------
+  let smsState = null;
+  let smsList = [];
+  const copyBtn = (text, label = "Copy") => `<button type="button" class="btn xs" data-copy="${esc(text)}">${label}</button>`;
+
+  function renderSms(status) {
+    if (status) smsState = status;
+    const s = smsState;
+    if (!s) return;
+    const chip = $("#smsStatusChip");
+    chip.textContent = s.listening ? `On · port ${s.port}` : s.enabled ? "Not running" : "Off";
+    chip.style.color = s.listening ? "#1d7a3a" : s.enabled ? "#b3261e" : "#5b6b7a";
+    if (document.activeElement !== $("#smsPort")) $("#smsPort").value = String(s.port);
+    $("#smsEnabled").checked = Boolean(s.enabled);
+    $("#smsError").textContent = s.error || "";
+    const panelUrl = `${location.origin}/api/sms/incoming`;
+    const hosted = !/^(127.|localhost$|[::1]$)/.test(location.hostname);
+    const panelLine = `<div style="margin-bottom:6px"><b>Endpoint on this panel's address</b>${hosted ? " (use this for a hosted panel)" : ""}:<div style="display:flex;gap:6px;align-items:center;margin-top:3px"><code>POST ${esc(panelUrl)}</code>${copyBtn(panelUrl)}</div>${location.protocol === "http:" && hosted ? `<div style="color:#9a5b00;margin-top:3px">⚠ http: the token travels unencrypted. Use an https address if you can.</div>` : ""}</div>`;
+    $("#smsUrls").innerHTML = panelLine + (s.listening
+      ? `<div><b>Endpoint for the phone app</b> (same Wi-Fi as this computer):</div>${(s.urls.length ? s.urls : [s.localUrl]).map((u) => `<div style="display:flex;gap:6px;align-items:center;margin-top:3px"><code>POST ${esc(u)}</code>${copyBtn(u)}</div>`).join("")}<div style="opacity:.75;margin-top:3px">Phone on mobile data? Point a tunnel (Cloudflare Tunnel / ngrok) at ${esc(s.localUrl.replace("/api/sms/incoming", ""))} and use its https address + /api/sms/incoming.</div>`
+      : `<div style="opacity:.75">Separate port for phones on this computer's Wi-Fi: turn on "Receive SMS".</div>`);
+    const select = $("#smsTokenAccount");
+    const chosen = select.value;
+    const names = [...accounts.keys()].sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+    select.innerHTML = names.map((n) => `<option value="${esc(n)}">Token for ${esc(n)} (${esc(accounts.get(n)?.contact || "")})</option>`).join("")
+      + `<option value="">Shared token (SMS must include "to" number)</option>`;
+    if ([...select.options].some((o) => o.value === chosen)) select.value = chosen;
+    $("#smsTokens").innerHTML = s.tokens.length
+      ? `<div style="font-weight:700;margin-bottom:4px">Tokens</div>` + s.tokens.map((t) => `<div style="display:flex;gap:8px;align-items:center;margin:2px 0"><span>${t.account ? esc(t.account) : "Shared"}</span><span style="opacity:.7">created ${new Date(t.createdAt).toLocaleString()}${t.lastUsedAt ? ` · last SMS ${fmtTime(t.lastUsedAt)}` : " · not used yet"}</span><button type="button" class="btn xs" data-revoke="${esc(t.id)}">Revoke</button></div>`).join("")
+      : `<div style="opacity:.75">No tokens yet: create one per account phone.</div>`;
+  }
+
+  function renderSmsTable() {
+    const rows = smsList.slice(0, 30).map((m) => `<tr style="border-top:1px solid #e3e8ee">
+      <td style="padding:4px 6px;white-space:nowrap">${fmtTime(m.arrivedAt)}</td>
+      <td style="padding:4px 6px">${esc(m.account || "—")}</td>
+      <td style="padding:4px 6px;white-space:nowrap">${esc(m.to || "")}</td>
+      <td style="padding:4px 6px;font-weight:700;letter-spacing:.05em">${esc(m.otp || "—")}</td>
+      <td style="padding:4px 6px">${m.delivered ? "✓ filled in" : esc(m.note || "")}</td>
+      <td style="padding:4px 6px;opacity:.75">${esc(m.message)}</td></tr>`).join("");
+    $("#smsTable").innerHTML = `<tr style="text-align:left"><th style="padding:4px 6px">Time</th><th style="padding:4px 6px">Account</th><th style="padding:4px 6px">To</th><th style="padding:4px 6px">OTP</th><th style="padding:4px 6px">Status</th><th style="padding:4px 6px">Message</th></tr>`
+      + (rows || `<tr><td colspan="6" style="padding:6px;opacity:.7">No SMS received yet.</td></tr>`);
+  }
+
+  async function loadSms() {
+    const data = await api("GET", "/api/sms?limit=50");
+    smsList = data.sms;
+    renderSms(data.status);
+    renderSmsTable();
+  }
+
+  $("#smsApplyBtn").onclick = async () => {
+    try {
+      const result = await api("POST", "/api/settings", { smsReceiverEnabled: $("#smsEnabled").checked, smsPort: Number($("#smsPort").value) });
+      renderSystemStatus(result);
+      setTimeout(() => loadSms().catch(() => {}), 600);
+      toast($("#smsEnabled").checked ? "SMS receiver turned on." : "SMS receiver turned off.", "ok", 3000);
+    } catch (error) {
+      toast(error.message, "err");
+    }
+  };
+
+  $("#smsCreateTokenBtn").onclick = async () => {
+    const account = $("#smsTokenAccount").value || null;
+    try {
+      const result = await api("POST", "/api/sms/tokens", { account });
+      renderSms(result.status);
+      const hostedPanel = !/^(127.|localhost$|[::1]$)/.test(location.hostname);
+      const url = hostedPanel || !result.status.listening ? `${location.origin}/api/sms/incoming` : (result.status.urls[0] || result.status.localUrl);
+      const template = JSON.stringify(account
+        ? { from: "%from%", message: "%text%", receivedAt: "%receivedStamp%" }
+        : { to: "01XXXXXXXXX", from: "%from%", message: "%text%", receivedAt: "%receivedStamp%" }, null, 2);
+      const box = $("#smsNewToken");
+      box.hidden = false;
+      box.innerHTML = `<div style="font-weight:700;margin-bottom:6px">Token for ${account ? esc(account) : "shared use"}: copy it now; it is shown only this once.</div>
+        <div style="display:flex;gap:6px;align-items:center;margin:3px 0"><code style="word-break:break-all">${esc(result.token)}</code>${copyBtn(result.token)}</div>
+        <div style="margin-top:8px"><b>In the phone app</b> (webhook / HTTP forward):</div>
+        <div>Method: <code>POST</code> · URL: <code>${esc(url)}</code> ${copyBtn(url)}</div>
+        <div>Header: <code>Authorization: Bearer ${esc(result.token)}</code> ${copyBtn(`Bearer ${result.token}`, "Copy value")}</div>
+        <div>Header: <code>Content-Type: application/json</code></div>
+        <div>Body (use your app's own placeholders for sender, text and time):</div>
+        <pre style="background:#fff;border:1px solid #e3e8ee;border-radius:6px;padding:6px;margin:4px 0">${esc(template)}</pre>
+        <div>Filter: only SMS from <b>IVACBD</b>. Test link: <code>GET ${esc(url.replace("/incoming", "/ping"))}</code> with the same header.</div>`;
+    } catch (error) {
+      toast(error.message, "err");
+    }
+  };
+
+  document.addEventListener("click", async (event) => {
+    const copy = event.target.closest?.("[data-copy]");
+    if (copy) {
+      try {
+        await navigator.clipboard.writeText(copy.dataset.copy);
+        toast("Copied.", "ok", 1500);
+      } catch {
+        toast("Copy failed; select the text instead.", "err");
+      }
+      return;
+    }
+    const revoke = event.target.closest?.("[data-revoke]");
+    if (revoke) {
+      try {
+        const result = await api("POST", `/api/sms/tokens/${encodeURIComponent(revoke.dataset.revoke)}/revoke`, {});
+        renderSms(result.status);
+        toast("Token revoked; that phone can no longer send SMS here.", "ok", 3000);
+      } catch (error) {
+        toast(error.message, "err");
+      }
+    }
+  });
+
   async function loadState() {
     const state = await fetch("/api/state").then((r) => r.json());
     staggerSeconds = state.staggerSeconds;
@@ -3580,6 +3728,7 @@
     }
     for (const account of state.accounts) upsertAccount(account);
     updateSummaryAndVisibility();
+    loadSms().catch(() => {});
     if (!editing) $("#fName").placeholder = `e.g. ${suggestNextAccountName()}`;
   }
 
@@ -3597,8 +3746,14 @@
     source.onmessage = (event) => {
       const message = JSON.parse(event.data);
       if (message.type === "account") upsertAccount(message.account);
-      else if (message.type === "system") {
+      else if (message.type === "sms") {
+        smsList.unshift(message.sms);
+        renderSmsTable();
+        const m = message.sms;
+        toast(`📱 SMS${m.account ? ` for ${m.account}` : ""}: OTP ${m.otp || "not found"}${m.delivered ? " (filled in)" : ""}`, m.otp ? "ok" : "info", 5000);
+      } else if (message.type === "system") {
         renderSystemStatus(message);
+        if (message.sms) renderSms(message.sms);
         for (const [name, a] of accounts) if (a.state === "scheduled") render(name);
       } else if (message.type === "portal-open") {
         playChime();

@@ -16,6 +16,8 @@ import { Readable } from "node:stream";
 import { fileURLToPath } from "node:url";
 import { parseAccounts, safeAccountName } from "./accounts.js";
 import { maskProxy, parseProxy, resolveProxy, describeProxy } from "./proxy.js";
+import { SmsTokens, extractOtp, latestUnusedOtp, maskOtp, normalizeBdNumber, openSmsStore } from "./sms.js";
+import { SMS_PATHS, createSmsHandler, createSmsReceiver, lanAddresses } from "./sms-receiver.js";
 import { BrowserPool, cleanAccountSession } from "./browser-pool.js";
 import { CircuitBreaker } from "./circuit-breaker.js";
 import { SessionLogger } from "./session-logger.js";
@@ -141,6 +143,9 @@ const settings = {
   // When a proxy does not work before the portal is opened: "stop" the
   // account, or continue with a "direct" connection.
   proxyOnFail: process.env.IVAC_PROXY_ON_FAIL === "direct" ? "direct" : "stop",
+  // SMS receiver: a separate port the account phones send their SMS to.
+  smsReceiverEnabled: process.env.IVAC_SMS_RECEIVER === "1",
+  smsPort: Math.max(1024, Math.min(65535, Number(process.env.IVAC_SMS_PORT || 4371))),
 };
 
 // Checks a proxy value from the panel. The panel shows the saved value with
@@ -229,6 +234,12 @@ function applySettingsUpdate(patch = {}, { persist = true } = {}) {
     settings.defaultProxy = accepted.value;
   }
   if (patch.proxyOnFail === "stop" || patch.proxyOnFail === "direct") settings.proxyOnFail = patch.proxyOnFail;
+  if (patch.smsReceiverEnabled !== undefined) settings.smsReceiverEnabled = Boolean(patch.smsReceiverEnabled);
+  if (patch.smsPort !== undefined && Number.isInteger(Number(patch.smsPort))) {
+    const port = Number(patch.smsPort);
+    if (port < 1024 || port > 65535 || port === PORT) throw new Error(`SMS port: use a number from 1024 to 65535 other than the panel's ${PORT}.`);
+    settings.smsPort = port;
+  }
   if (patch.accountRoles && typeof patch.accountRoles === "object" && !Array.isArray(patch.accountRoles)) {
     const clean = {};
     for (const [k, v] of Object.entries(patch.accountRoles)) {
@@ -242,6 +253,7 @@ function applySettingsUpdate(patch = {}, { persist = true } = {}) {
     headless: settings.headless,
   });
   circuitBreaker.configure({ enabled: settings.circuitBreakerEnabled });
+  void syncSmsReceiver();
   if (persist) void savePanelSettings();
   broadcastSystemStatus();
   pumpQueue();
@@ -484,6 +496,8 @@ function handleRunnerMessage(runner, message) {
       runner.needsOtp = true;
       runner.otpStatus = message.rejected ? `rejected: ${message.rejected}` : "waiting";
       runner.state = "needs-otp";
+      // The SMS often arrives before the OTP page is shown.
+      void deliverPendingSms(runner.name).catch(() => {});
       break;
     case "payment-link":
       runner.paymentUrl = message.paymentUrl;
@@ -910,6 +924,7 @@ function broadcast(event) {
 function systemStatus() {
   return {
     settings: { ...settings, defaultProxy: maskProxy(settings.defaultProxy) },
+    sms: smsStatus(),
     circuitBreaker: circuitBreaker.status(),
     pool: browserPool.stats(),
     radar: getRadarSummary(),
@@ -973,6 +988,8 @@ async function accountView(name, { includeLogs = false } = {}) {
     otpStatus: runner.otpStatus,
     question: runner.question,
     paymentUrl: runner.paymentUrl || null,
+    // The latest SMS that carried an OTP.
+    lastSms: smsStore ? smsView((await smsStore.recent({ account: name, limit: 10 })).find((record) => record.otp)) : null,
     exitCode: runner.exitCode,
     metrics: sessionLogger.getMetrics(name),
     ...(includeLogs ? { logs: runner.logs.slice(-200) } : {}),
@@ -1150,6 +1167,7 @@ async function removeAccount(name) {
   if (isActive(runnerFor(name))) return { ok: false, error: `${name} is running. Stop it first.` };
   delete named[name];
   await writeCredentialsJson(named);
+  await ensureSmsStore().then(() => smsTokens.revokeAccount(name)).catch(() => {});
   await cleanAccountSession(name, {
     sessionsRoot: SESSIONS_ROOT,
     userDataRoot: path.join(PROJECT_ROOT, "user-data"),
@@ -1162,6 +1180,191 @@ async function removeAccount(name) {
   runners.delete(name);
   broadcast({ type: "removed", name });
   return { ok: true };
+}
+
+// ---------------------------------------------------------------------------
+// SMS from the account phones -> OTP filled in automatically
+// ---------------------------------------------------------------------------
+
+const SMS_DIR = path.join(DATA_DIR, "sms");
+const SMS_HOST = process.env.IVAC_SMS_HOST || "0.0.0.0";
+// The OTP SMS can arrive a little before the OTP page is shown.
+const SMS_EARLY_MS = 3 * 60_000;
+const SMS_KEEP_MS = 7 * 24 * 60 * 60_000;
+const smsTokens = new SmsTokens(path.join(DATA_DIR, "sms-tokens.json"));
+let smsStore = null;
+let smsStorePromise = null;
+let smsReceiver = null;
+let smsReceiverPort = null;
+let smsReceiverError = "";
+let smsSyncChain = Promise.resolve();
+// The same endpoint on the panel's own address (for a hosted panel).
+let panelSmsHandler = null;
+async function handlePanelSms(req, res) {
+  await ensureSmsStore();
+  if (!panelSmsHandler) panelSmsHandler = createSmsHandler({ tokens: smsTokens, onSms: handleIncomingSms });
+  return panelSmsHandler(req, res);
+}
+
+function ensureSmsStore() {
+  if (!smsStorePromise) {
+    smsStorePromise = (async () => {
+      await smsTokens.load();
+      const store = await openSmsStore(SMS_DIR);
+      await store.prune(SMS_KEEP_MS).catch(() => {});
+      smsStore = store;
+      return store;
+    })();
+  }
+  return smsStorePromise;
+}
+
+function smsView(record) {
+  if (!record) return null;
+  return {
+    id: record.id,
+    arrivedAt: record.arrivedAt,
+    receivedAt: record.receivedAt ?? null,
+    to: record.to ? maskNumber(record.to) : "",
+    from: record.from || "",
+    message: record.message || "",
+    otp: record.otp || null,
+    account: record.account || null,
+    delivered: Boolean(record.deliveredAt) && record.note !== "skipped",
+    note: record.note || "",
+  };
+}
+
+function smsStatus() {
+  const port = settings.smsPort;
+  return {
+    enabled: settings.smsReceiverEnabled,
+    listening: Boolean(smsReceiver),
+    port,
+    error: smsReceiverError,
+    store: smsStore?.kind || null,
+    urls: SMS_HOST === "0.0.0.0" ? lanAddresses().map((ip) => `http://${ip}:${port}/api/sms/incoming`) : [`http://${SMS_HOST}:${port}/api/sms/incoming`],
+    localUrl: `http://127.0.0.1:${port}/api/sms/incoming`,
+    // Always available on the panel's own address too.
+    panelPath: "/api/sms/incoming",
+    tokens: smsTokens.list(),
+  };
+}
+
+// Starts, moves or stops the receiver to match the settings (one at a time).
+function syncSmsReceiver() {
+  smsSyncChain = smsSyncChain.then(async () => {
+    const wanted = settings.smsReceiverEnabled ? settings.smsPort : null;
+    if (smsReceiver && smsReceiverPort === wanted) return;
+    if (smsReceiver) {
+      const old = smsReceiver;
+      smsReceiver = null;
+      smsReceiverPort = null;
+      old.closeAllConnections?.();
+      await new Promise((resolve) => old.close(() => resolve()));
+    }
+    smsReceiverError = "";
+    if (wanted) {
+      await ensureSmsStore();
+      const server = createSmsReceiver({ tokens: smsTokens, onSms: handleIncomingSms });
+      await new Promise((resolve) => {
+        server.once("error", (error) => {
+          smsReceiverError = error.code === "EADDRINUSE" ? `Port ${wanted} is already in use; choose another SMS port.` : error.message;
+          resolve();
+        });
+        server.listen(wanted, SMS_HOST, () => {
+          smsReceiver = server;
+          smsReceiverPort = wanted;
+          resolve();
+        });
+      });
+      if (smsReceiver) console.log(`SMS receiver: listening on ${SMS_HOST}:${wanted} (POST /api/sms/incoming with a token).`);
+      else console.warn(`SMS receiver could not start: ${smsReceiverError}`);
+    }
+    broadcastSystemStatus();
+  }).catch((error) => {
+    smsReceiverError = error.message;
+    broadcastSystemStatus();
+  });
+  return smsSyncChain;
+}
+
+// Gives an SMS OTP to an account that is waiting for one. Returns true when sent.
+async function deliverSmsOtp(name, record) {
+  const runner = runnerFor(name);
+  if (!record?.otp || record.deliveredAt || !runner.child || !runner.needsOtp || runner.smsDelivering) return false;
+  if (record.arrivedAt < (runner.otpSince || 0) - SMS_EARLY_MS) return false;
+  runner.smsDelivering = true;
+  try {
+    const result = sendToRunner(name, { type: "otp", code: record.otp });
+    if (!result.ok) return false;
+    const deliveredAt = Date.now();
+    await smsStore.update(record.id, { deliveredAt, note: "filled in automatically" });
+    record.deliveredAt = deliveredAt;
+    record.note = "filled in automatically";
+    runner.otpStatus = "sent from SMS";
+    addLog(runner, "info", `OTP ${maskOtp(record.otp)} arrived by SMS${record.from ? ` from ${record.from}` : ""}; filled in automatically.`);
+    scheduleAccountBroadcast(name);
+    return true;
+  } finally {
+    runner.smsDelivering = false;
+  }
+}
+
+async function deliverPendingSms(name) {
+  await ensureSmsStore();
+  const runner = runnerFor(name);
+  const record = await latestUnusedOtp(smsStore, name, (runner.otpSince || Date.now()) - SMS_EARLY_MS);
+  if (record) await deliverSmsOtp(name, record);
+}
+
+// An OTP typed in the panel makes the waiting SMS OTPs of that account stale.
+async function skipWaitingSms(name) {
+  await ensureSmsStore();
+  for (const record of await smsStore.recent({ account: name, limit: 10 })) {
+    if (record.otp && !record.deliveredAt && record.arrivedAt >= Date.now() - SMS_EARLY_MS * 2) {
+      await smsStore.update(record.id, { deliveredAt: Date.now(), note: "skipped" });
+    }
+  }
+}
+
+// Called by the receiver for every SMS with a valid token.
+async function handleIncomingSms(payload, tokenEntry) {
+  await ensureSmsStore();
+  void smsTokens.touch(tokenEntry);
+  const { named } = await loadNamedAccounts();
+  const to = normalizeBdNumber(payload.to);
+  // The number the SMS was sent to decides; otherwise the token's account.
+  let account = to ? Object.keys(named).find((name) => normalizeBdNumber(named[name].contactNumber) === to) || null : null;
+  let note = "";
+  if (!account && tokenEntry.account) {
+    if (named[tokenEntry.account]) account = tokenEntry.account;
+    else note = `the token's account "${tokenEntry.account}" no longer exists`;
+  }
+  if (!account && !note) note = to ? "no account uses this number" : "shared token: the SMS must include the \"to\" number";
+  const otp = extractOtp(payload.message);
+  const record = await smsStore.add({
+    arrivedAt: Date.now(),
+    receivedAt: payload.receivedAt,
+    to: to || payload.to,
+    from: payload.from,
+    message: payload.message,
+    otp,
+    account,
+    tokenId: tokenEntry.id,
+    note,
+  });
+  const delivered = account && otp ? await deliverSmsOtp(account, record) : false;
+  broadcast({ type: "sms", sms: smsView(record) });
+  if (account) scheduleAccountBroadcast(account);
+  return {
+    ok: true,
+    stored: true,
+    account,
+    otp: otp ? maskOtp(otp) : null,
+    delivered,
+    note: note || (delivered ? "OTP filled in" : otp ? "stored; the account is not waiting for an OTP right now" : "stored; no OTP found in the text"),
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -1225,6 +1428,8 @@ async function readFormBody(req) {
 }
 
 async function handle(req, res) {
+  // Phones send SMS here with their token (no panel page involved).
+  if (SMS_PATHS.has(new URL(req.url, "http://panel.local").pathname)) return handlePanelSms(req, res);
   const reqHost = getRequestHost(req);
   if (!isHostAllowed(reqHost)) {
     return sendJson(res, 403, { ok: false, error: `Open the panel via an allowed host or http://127.0.0.1:${PORT}` });
@@ -1288,6 +1493,12 @@ async function handle(req, res) {
       "cache-control": "no-store",
     });
     return res.end(logData.content);
+  }
+  if (req.method === "GET" && url.pathname === "/api/sms") {
+    await ensureSmsStore();
+    const account = url.searchParams.get("account") || null;
+    const limit = Math.max(1, Math.min(200, Number(url.searchParams.get("limit")) || 50));
+    return sendJson(res, 200, { ok: true, sms: (await smsStore.recent({ account, limit })).map(smsView), status: smsStatus() });
   }
   if (req.method === "GET" && parts[0] === "api" && parts[1] === "accounts" && parts[2] && parts[3] === "sessions") {
     const name = parts[2];
@@ -1378,6 +1589,22 @@ async function handle(req, res) {
       dataRow,
     });
     return sendJson(res, result.ok ? 200 : 400, result);
+  }
+  if (req.method === "POST" && url.pathname === "/api/sms/tokens") {
+    await ensureSmsStore();
+    const body = await readJsonBody(req).catch(() => ({}));
+    const account = body.account ? String(body.account) : null;
+    if (account && !(await loadNamedAccounts()).named[account]) return sendJson(res, 400, { ok: false, error: `${account} does not exist.` });
+    const { token, entry } = await smsTokens.create(account, body.label);
+    broadcastSystemStatus();
+    // The token is returned this once; only its hash is kept.
+    return sendJson(res, 200, { ok: true, token, entry, status: smsStatus() });
+  }
+  if (req.method === "POST" && parts[0] === "api" && parts[1] === "sms" && parts[2] === "tokens" && parts[3] && parts[4] === "revoke") {
+    await ensureSmsStore();
+    const removed = await smsTokens.revoke(parts[3]);
+    broadcastSystemStatus();
+    return sendJson(res, removed ? 200 : 404, removed ? { ok: true, status: smsStatus() } : { ok: false, error: "Token not found." });
   }
   if (req.method === "POST" && url.pathname === "/api/settings") {
     const body = await readJsonBody(req);
@@ -1519,6 +1746,7 @@ async function handle(req, res) {
       if (digits.length < 4 || digits.length > 8) return sendJson(res, 400, { ok: false, error: "Enter the OTP digits (usually 6)." });
       const result = sendToRunner(name, { type: "otp", code: digits });
       if (result.ok) {
+        void skipWaitingSms(name).catch(() => {});
         const runner = runnerFor(name);
         runner.otpStatus = "sent from panel";
         addLog(runner, "info", "OTP sent from the control panel.");
@@ -1665,7 +1893,9 @@ server.on("upgrade", (req, socket, head) => {
   socket.on("close", cleanup);
 });
 
+await ensureSmsStore().catch((error) => console.warn(`SMS store could not open: ${error.message}`));
 await loadPanelSettings();
+void syncSmsReceiver();
 
 server.listen(PORT, HOST, () => {
   const browserHost = HOST === "0.0.0.0" ? "127.0.0.1" : HOST;
@@ -1681,6 +1911,8 @@ server.listen(PORT, HOST, () => {
 
 function shutdown() {
   circuitBreaker.destroy();
+  try { smsReceiver?.close(); } catch {}
+  try { smsStore?.close(); } catch {}
   if (queueTimer) clearTimeout(queueTimer);
   for (const [name, runner] of runners) if (isActive(runner)) stopRunner(name);
   if (x11vncProcess && !x11vncProcess.killed) {

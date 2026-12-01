@@ -7,3 +7,5 @@ sessions/
 booking-preferences*.json
 panel-settings*.json
 .env
+sms/
+sms-tokens.json
