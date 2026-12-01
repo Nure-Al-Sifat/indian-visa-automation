@@ -5000,6 +5000,9 @@
         }
 
         function isWaitingForCloudflare(a) {
+          // The account reports CAPTCHA state itself, every second.
+          if (a && a.captcha && typeof a.captcha.waiting === "boolean")
+            return Boolean(a.captcha.waiting);
           const stepText = `${a.step || ""} ${a.detail || ""}`;
           if (/cloudflare|captcha|turnstile/i.test(stepText)) return true;
           const list = logs.get(a.name) || [];
@@ -5069,6 +5072,9 @@
         }
 
         function isWaitingForCloudflare(a) {
+          // The account reports CAPTCHA state itself, every second.
+          if (a && a.captcha && typeof a.captcha.waiting === "boolean")
+            return Boolean(a.captcha.waiting);
           const stepText = `${a.step || ""} ${a.detail || ""}`;
           if (/cloudflare|captcha|turnstile/i.test(stepText)) return true;
           const list = logs.get(a.name) || [];
@@ -6233,7 +6239,8 @@
               clearCaptchaAlert(name);
               continue;
             }
-            if (!captchaSeenAt.has(name)) captchaSeenAt.set(name, now);
+            if (!captchaSeenAt.has(name))
+              captchaSeenAt.set(name, a.captcha?.waiting && a.captcha.since ? Math.min(now, a.captcha.since) : now);
             const lastAlert = captchaAlertedAt.get(name);
             if (lastAlert === undefined) {
               if (now - captchaSeenAt.get(name) >= CAPTCHA_ALERT_DELAY_MS) alertCaptcha(name);

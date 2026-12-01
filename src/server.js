@@ -473,6 +473,10 @@ function handleRunnerMessage(runner, message) {
         detail: `${message.method || "GET"} ${message.path || "/"}`,
       });
       break;
+    case "captcha":
+      // Sent by the account the moment a CAPTCHA appears or clears.
+      runner.captcha = { waiting: Boolean(message.waiting), since: message.time || Date.now(), path: message.path || "" };
+      break;
     case "page": {
       const previousKey = runner.page?.key;
       runner.page = { key: message.key, label: message.label, path: message.path, tab: message.tab, turnstile: message.turnstile, buttons: message.buttons, alerts: message.alerts, time: message.time };
@@ -536,6 +540,7 @@ async function launchRunnerProcess(name) {
   runner.detail = "";
   runner.browserId = null;
   runner.proxy = null;
+  runner.captcha = null;
 
   const runRole = getAccountRole(name);
   const usePool = settings.poolMode && !CUSTOM_RUNNER;
@@ -970,6 +975,7 @@ async function accountView(name, { includeLogs = false } = {}) {
     proxy: login?.proxy ? maskProxy(login.proxy) : "",
     plannedRoute: plannedRoute(login?.proxy),
     proxyRun: runner.proxy || null,
+    captcha: runner.child ? runner.captcha || null : null,
     hasLogin: Boolean(login),
     docs: await listDocs(name),
     state: runner.state,

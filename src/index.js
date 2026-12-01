@@ -20,6 +20,7 @@ import { captureErrorSnapshot, startPageJournal } from "./journal.js";
 import { detectServerTrouble, gotoWithRecovery } from "./resilience.js";
 import { parseAccounts, planAccountRuns, safeAccountName } from "./accounts.js";
 import { checkRoute, decideOnFailure, describeProxy, resolveProxy, toPlaywrightProxy } from "./proxy.js";
+import { startCaptchaWatch } from "./captcha-watch.js";
 import {
   LIGHTWEIGHT_CHROME_ARGS,
   installLightweightRouting,
@@ -784,6 +785,14 @@ async function main() {
     const open = context.pages().filter((candidate) => !candidate.isClosed());
     return open[open.length - 1] || page;
   };
+
+  // CAPTCHA watch: tells the panel within a second when a CAPTCHA appears or
+  // clears, so its Done button shows at the right time.
+  const stopCaptchaWatch = startCaptchaWatch({
+    getPage: getLatestOpenPage,
+    send: ({ waiting, path: pagePath }) => sendToPanel({ type: "captcha", waiting, path: pagePath }),
+  });
+  context.on("close", stopCaptchaWatch);
 
   const findCaptchaBoxes = async (target, viewport) => {
     const providerPattern = /challenges\.cloudflare\.com|recaptcha|hcaptcha/i;
