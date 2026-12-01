@@ -1,6 +1,11 @@
-// A separate, small web server that only accepts SMS from the phones:
-//   POST /api/sms/incoming   (Authorization: Bearer <token>, JSON or form body)
-//   GET  /api/sms/ping       (same token; lets the phone app test the link)
+// Accepts SMS from the account phones:
+//   POST /api/sms/incoming              body has "to" (the phone's number)
+//   POST /api/sms/incoming/01XXXXXXXXX  the number in the address instead
+//   GET  /api/sms/ping/01XXXXXXXXX      lets the phone app test the link
+// The phone number decides which account an SMS belongs to; no token is
+// needed. A token (Authorization: Bearer <token>) is optional, or required
+// when the panel setting "Require token" is on. Used both on the panel's own
+// address and on the separate receiver port.
 // The control panel itself stays reachable only from this computer; this
 // server is the one door the phones (same Wi-Fi, or a tunnel) can use.
 import http from "node:http";
@@ -13,6 +18,10 @@ const PER_TOKEN_PER_MINUTE = 30;
 function send(res, status, body) {
   res.writeHead(status, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
   res.end(JSON.stringify(body));
+}
+
+function clientAddress(req) {
+  return String(req.headers["x-forwarded-for"] || req.socket?.remoteAddress || "").split(",")[0].trim();
 }
 
 function tokenFrom(req) {
@@ -40,13 +49,15 @@ async function readBody(req) {
   }
 }
 
-export const SMS_PATHS = new Set(["/api/sms/incoming", "/api/sms/ping"]);
+export const isSmsPath = (pathname) => /^\/api\/sms\/(?:incoming|ping)(?:\/[^/]*)?$/.test(pathname);
 
 // The request handler, shared by the separate receiver port and the panel's
 // own address (a hosted panel has only one public address).
-// tokens: SmsTokens; onSms(payload, tokenEntry) -> result object for the reply.
-export function createSmsHandler({ tokens, onSms, now = () => Date.now() }) {
-  const hits = new Map(); // token id -> recent request times
+// tokens: SmsTokens; onSms(payload, entry) -> result for the reply (entry is the
+// token, or { anonymous: true } without one); accountFor(number) -> account
+// name or null; requireToken() -> boolean.
+export function createSmsHandler({ tokens, onSms, accountFor = async () => null, requireToken = () => false, now = () => Date.now() }) {
+  const hits = new Map(); // token id or client address -> recent request times
   const limited = (id) => {
     const cutoff = now() - 60_000;
     const list = (hits.get(id) || []).filter((time) => time > cutoff);
@@ -57,21 +68,35 @@ export function createSmsHandler({ tokens, onSms, now = () => Date.now() }) {
 
   return async (req, res) => {
     const pathname = new URL(req.url, "http://sms.local").pathname;
-    const incoming = pathname === "/api/sms/incoming";
-    const ping = pathname === "/api/sms/ping";
-    if (!incoming && !ping) return send(res, 404, { ok: false, error: "Not found." });
-    if ((incoming && req.method !== "POST") || (ping && req.method !== "GET")) {
+    if (!isSmsPath(pathname)) return send(res, 404, { ok: false, error: "Not found." });
+    const [, , , kind, numberInPath = ""] = pathname.split("/");
+    const incoming = kind === "incoming";
+    if ((incoming && req.method !== "POST") || (!incoming && req.method !== "GET")) {
       return send(res, 405, { ok: false, error: incoming ? "Use POST." : "Use GET." });
     }
-    const entry = tokens.find(tokenFrom(req));
-    if (!entry) return send(res, 401, { ok: false, error: "Missing or wrong token (Authorization: Bearer <token>)." });
-    if (limited(entry.id)) return send(res, 429, { ok: false, error: "Too many SMS from this token; wait a minute." });
-    if (ping) return send(res, 200, { ok: true, account: entry.account || null });
+    const rawToken = tokenFrom(req);
+    let entry;
+    if (rawToken) {
+      entry = tokens.find(rawToken);
+      if (!entry) return send(res, 401, { ok: false, error: "Wrong token." });
+    } else if (requireToken()) {
+      return send(res, 401, { ok: false, error: "A token is required (Authorization: Bearer <token>)." });
+    } else {
+      entry = { id: null, account: null, anonymous: true };
+    }
+    if (limited(entry.id || `ip:${clientAddress(req)}`)) return send(res, 429, { ok: false, error: "Too many SMS; wait a minute." });
+    const number = decodeURIComponent(numberInPath);
+    if (!incoming) {
+      const account = number ? await accountFor(number) : entry.account;
+      if (!account) return send(res, 404, { ok: false, error: number ? "No account uses this number." : "Add the phone number: /api/sms/ping/01XXXXXXXXX" });
+      return send(res, 200, { ok: true, account });
+    }
     try {
       const payload = readSmsPayload(await readBody(req));
+      if (!payload.to && number) payload.to = number;
       if (!payload.message) return send(res, 400, { ok: false, error: "The SMS text is missing (field \"message\")." });
       const result = await onSms(payload, entry);
-      return send(res, result.ok === false ? 422 : 200, result);
+      return send(res, result.status || (result.ok === false ? 422 : 200), result);
     } catch (error) {
       return send(res, error.status || 500, { ok: false, error: error.message });
     }

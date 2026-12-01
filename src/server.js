@@ -17,7 +17,7 @@ import { fileURLToPath } from "node:url";
 import { parseAccounts, safeAccountName } from "./accounts.js";
 import { maskProxy, parseProxy, resolveProxy, describeProxy } from "./proxy.js";
 import { SmsTokens, extractOtp, latestUnusedOtp, maskOtp, normalizeBdNumber, openSmsStore } from "./sms.js";
-import { SMS_PATHS, createSmsHandler, createSmsReceiver, lanAddresses } from "./sms-receiver.js";
+import { createSmsHandler, createSmsReceiver, isSmsPath, lanAddresses } from "./sms-receiver.js";
 import { BrowserPool, cleanAccountSession } from "./browser-pool.js";
 import { CircuitBreaker } from "./circuit-breaker.js";
 import { SessionLogger } from "./session-logger.js";
@@ -146,6 +146,8 @@ const settings = {
   // SMS receiver: a separate port the account phones send their SMS to.
   smsReceiverEnabled: process.env.IVAC_SMS_RECEIVER === "1",
   smsPort: Math.max(1024, Math.min(65535, Number(process.env.IVAC_SMS_PORT || 4371))),
+  // Off: the phone number alone decides (no token needed).
+  smsRequireToken: process.env.IVAC_SMS_REQUIRE_TOKEN === "1",
 };
 
 // Checks a proxy value from the panel. The panel shows the saved value with
@@ -235,6 +237,7 @@ function applySettingsUpdate(patch = {}, { persist = true } = {}) {
   }
   if (patch.proxyOnFail === "stop" || patch.proxyOnFail === "direct") settings.proxyOnFail = patch.proxyOnFail;
   if (patch.smsReceiverEnabled !== undefined) settings.smsReceiverEnabled = Boolean(patch.smsReceiverEnabled);
+  if (patch.smsRequireToken !== undefined) settings.smsRequireToken = Boolean(patch.smsRequireToken);
   if (patch.smsPort !== undefined && Number.isInteger(Number(patch.smsPort))) {
     const port = Number(patch.smsPort);
     if (port < 1024 || port > 65535 || port === PORT) throw new Error(`SMS port: use a number from 1024 to 65535 other than the panel's ${PORT}.`);
@@ -1202,7 +1205,7 @@ let smsSyncChain = Promise.resolve();
 let panelSmsHandler = null;
 async function handlePanelSms(req, res) {
   await ensureSmsStore();
-  if (!panelSmsHandler) panelSmsHandler = createSmsHandler({ tokens: smsTokens, onSms: handleIncomingSms });
+  if (!panelSmsHandler) panelSmsHandler = createSmsHandler(smsHandlerOptions());
   return panelSmsHandler(req, res);
 }
 
@@ -1217,6 +1220,22 @@ function ensureSmsStore() {
     })();
   }
   return smsStorePromise;
+}
+
+function smsHandlerOptions() {
+  return {
+    tokens: smsTokens,
+    onSms: handleIncomingSms,
+    accountFor: accountForNumber,
+    requireToken: () => settings.smsRequireToken,
+  };
+}
+
+async function accountForNumber(raw) {
+  const number = normalizeBdNumber(raw);
+  if (!number) return null;
+  const { named } = await loadNamedAccounts();
+  return Object.keys(named).find((name) => normalizeBdNumber(named[name].contactNumber) === number) || null;
 }
 
 function smsView(record) {
@@ -1247,6 +1266,7 @@ function smsStatus() {
     localUrl: `http://127.0.0.1:${port}/api/sms/incoming`,
     // Always available on the panel's own address too.
     panelPath: "/api/sms/incoming",
+    requireToken: settings.smsRequireToken,
     tokens: smsTokens.list(),
   };
 }
@@ -1266,7 +1286,7 @@ function syncSmsReceiver() {
     smsReceiverError = "";
     if (wanted) {
       await ensureSmsStore();
-      const server = createSmsReceiver({ tokens: smsTokens, onSms: handleIncomingSms });
+      const server = createSmsReceiver(smsHandlerOptions());
       await new Promise((resolve) => {
         server.once("error", (error) => {
           smsReceiverError = error.code === "EADDRINUSE" ? `Port ${wanted} is already in use; choose another SMS port.` : error.message;
@@ -1331,9 +1351,18 @@ async function skipWaitingSms(name) {
 // Called by the receiver for every SMS with a valid token.
 async function handleIncomingSms(payload, tokenEntry) {
   await ensureSmsStore();
-  void smsTokens.touch(tokenEntry);
   const { named } = await loadNamedAccounts();
   const to = normalizeBdNumber(payload.to);
+  if (tokenEntry.anonymous) {
+    // Without a token the number must be one of the accounts; anything else
+    // is refused and not stored.
+    if (!to) return { ok: false, status: 400, error: "Send the phone number the SMS arrived on: \"to\" in the body, or /api/sms/incoming/01XXXXXXXXX." };
+    if (!Object.values(named).some((login) => normalizeBdNumber(login.contactNumber) === to)) {
+      return { ok: false, status: 404, error: "No account uses this number." };
+    }
+  } else {
+    void smsTokens.touch(tokenEntry);
+  }
   // The number the SMS was sent to decides; otherwise the token's account.
   let account = to ? Object.keys(named).find((name) => normalizeBdNumber(named[name].contactNumber) === to) || null : null;
   let note = "";
@@ -1351,7 +1380,7 @@ async function handleIncomingSms(payload, tokenEntry) {
     message: payload.message,
     otp,
     account,
-    tokenId: tokenEntry.id,
+    tokenId: tokenEntry.id || null,
     note,
   });
   const delivered = account && otp ? await deliverSmsOtp(account, record) : false;
@@ -1429,7 +1458,7 @@ async function readFormBody(req) {
 
 async function handle(req, res) {
   // Phones send SMS here with their token (no panel page involved).
-  if (SMS_PATHS.has(new URL(req.url, "http://panel.local").pathname)) return handlePanelSms(req, res);
+  if (isSmsPath(new URL(req.url, "http://panel.local").pathname)) return handlePanelSms(req, res);
   const reqHost = getRequestHost(req);
   if (!isHostAllowed(reqHost)) {
     return sendJson(res, 403, { ok: false, error: `Open the panel via an allowed host or http://127.0.0.1:${PORT}` });

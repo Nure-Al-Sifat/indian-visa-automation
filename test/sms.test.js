@@ -91,6 +91,36 @@ for (const prefer of ["sqlite", "jsonl"]) {
   });
 }
 
+test("receiver without a token: the number decides, and unknown numbers are refused", async () => {
+  const dir = tempDir();
+  const tokens = await new SmsTokens(path.join(dir, "t.json")).load();
+  let requireToken = false;
+  const seen = [];
+  const server = createSmsReceiver({
+    tokens,
+    requireToken: () => requireToken,
+    accountFor: async (n) => (n === "01712345678" ? "user3" : null),
+    onSms: async (payload, entry) => { seen.push({ payload, entry }); return { ok: true }; },
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  try {
+    const post = (url, body, headers = {}) => fetch(`${base}${url}`, { method: "POST", headers: { "content-type": "application/json", ...headers }, body: JSON.stringify(body) });
+    assert.equal((await post("/api/sms/incoming/01712345678", { message: "OTP 123456" })).status, 200);
+    assert.equal(seen[0].payload.to, "01712345678");
+    assert.equal(seen[0].entry.anonymous, true);
+    assert.equal((await post("/api/sms/incoming", { to: "+8801712345678", message: "OTP 123456" })).status, 200);
+    assert.equal((await post("/api/sms/incoming", { message: "x" }, { authorization: "Bearer wrong" })).status, 401);
+    assert.equal((await fetch(`${base}/api/sms/ping/01712345678`)).status, 200);
+    assert.equal((await fetch(`${base}/api/sms/ping/01899999999`)).status, 404);
+    requireToken = true;
+    assert.equal((await post("/api/sms/incoming/01712345678", { message: "OTP 123456" })).status, 401);
+  } finally {
+    server.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("receiver checks the token, rate-limits and passes the SMS on", async () => {
   const dir = tempDir();
   const tokens = await new SmsTokens(path.join(dir, "t.json")).load();
@@ -101,7 +131,6 @@ test("receiver checks the token, rate-limits and passes the SMS on", async () =>
   const base = `http://127.0.0.1:${server.address().port}`;
   try {
     const post = (headers, body) => fetch(`${base}/api/sms/incoming`, { method: "POST", headers: { "content-type": "application/json", ...headers }, body: JSON.stringify(body) });
-    assert.equal((await post({}, { message: "OTP 123456" })).status, 401);
     assert.equal((await post({ authorization: "Bearer nope" }, { message: "OTP 123456" })).status, 401);
     assert.equal((await post({ authorization: `Bearer ${token}` }, {})).status, 400);
     const ok = await post({ authorization: `Bearer ${token}` }, { from: "IVAC", message: "OTP 123456" });
