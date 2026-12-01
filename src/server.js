@@ -15,6 +15,7 @@ import path from "node:path";
 import { Readable } from "node:stream";
 import { fileURLToPath } from "node:url";
 import { parseAccounts, safeAccountName } from "./accounts.js";
+import { maskProxy, parseProxy, resolveProxy, describeProxy } from "./proxy.js";
 import { BrowserPool, cleanAccountSession } from "./browser-pool.js";
 import { CircuitBreaker } from "./circuit-breaker.js";
 import { SessionLogger } from "./session-logger.js";
@@ -135,7 +136,26 @@ const settings = {
   headless: process.env.IVAC_HEADLESS === "1" || (process.env.IVAC_HEADLESS !== "0" && HAS_NO_DISPLAY),
   radarIntervalSeconds: Math.max(3, Number(process.env.IVAC_RADAR_INTERVAL_SECONDS || 10)),
   accountRoles: {},
+  // Used by accounts that have no proxy of their own; empty means direct.
+  defaultProxy: process.env.IVAC_DEFAULT_PROXY || "",
+  // When a proxy does not work before the portal is opened: "stop" the
+  // account, or continue with a "direct" connection.
+  proxyOnFail: process.env.IVAC_PROXY_ON_FAIL === "direct" ? "direct" : "stop",
 };
+
+// Checks a proxy value from the panel. The panel shows the saved value with
+// the password hidden; sending that masked text back keeps the saved value.
+// Returns { value } or { error }.
+function acceptProxyInput(input, current = "") {
+  const typed = String(input ?? "").trim();
+  if (typed && current && typed === maskProxy(current)) return { value: current };
+  try {
+    parseProxy(typed);
+  } catch (error) {
+    return { error: error.message };
+  }
+  return { value: typed };
+}
 
 const radarState = {
   status: "idle", // "idle" | "watching" | "open"
@@ -169,6 +189,10 @@ function setAccountRole(name, role, { persist = true } = {}) {
 async function loadPanelSettings() {
   try {
     const raw = JSON.parse(await readFile(SETTINGS_PATH, "utf8"));
+    if (raw.defaultProxy && acceptProxyInput(raw.defaultProxy).error) {
+      console.warn("panel-settings.json: the saved default proxy cannot be read; it is ignored.");
+      delete raw.defaultProxy;
+    }
     applySettingsUpdate(raw, { persist: false });
   } catch {}
 }
@@ -199,6 +223,12 @@ function applySettingsUpdate(patch = {}, { persist = true } = {}) {
   if (patch.radarIntervalSeconds !== undefined && !Number.isNaN(Number(patch.radarIntervalSeconds))) {
     settings.radarIntervalSeconds = Math.max(3, Math.min(60, Math.round(Number(patch.radarIntervalSeconds))));
   }
+  if (patch.defaultProxy !== undefined) {
+    const accepted = acceptProxyInput(patch.defaultProxy, settings.defaultProxy);
+    if (accepted.error) throw new Error(`Default proxy: ${accepted.error}`);
+    settings.defaultProxy = accepted.value;
+  }
+  if (patch.proxyOnFail === "stop" || patch.proxyOnFail === "direct") settings.proxyOnFail = patch.proxyOnFail;
   if (patch.accountRoles && typeof patch.accountRoles === "object" && !Array.isArray(patch.accountRoles)) {
     const clean = {};
     for (const [k, v] of Object.entries(patch.accountRoles)) {
@@ -258,7 +288,13 @@ async function loadNamedAccounts() {
   const parsed = parseAccounts(json);
   if (parsed.mode !== "single") {
     const named = {};
-    for (const account of parsed.accounts) named[account.name] = { contactNumber: account.contactNumber, password: account.password };
+    for (const account of parsed.accounts) {
+      named[account.name] = {
+        contactNumber: account.contactNumber,
+        password: account.password,
+        ...(account.proxy ? { proxy: account.proxy } : {}),
+      };
+    }
     return { named, legacy: null };
   }
   return { named: {}, legacy: parsed.accounts[0] };
@@ -364,6 +400,17 @@ function handleRunnerMessage(runner, message) {
         radarState.status = "watching";
       }
       broadcastSystemStatus();
+      break;
+    case "proxy":
+      // How this run connects: { status: "ok" | "failed" | "direct", route, ms?, error? }.
+      runner.proxy = {
+        status: message.status,
+        source: message.source,
+        route: message.route || "",
+        ms: message.ms ?? null,
+        error: message.error || "",
+        fallback: Boolean(message.fallback),
+      };
       break;
     case "log":
       addLog(runner, message.level, message.text);
@@ -474,6 +521,7 @@ async function launchRunnerProcess(name) {
   runner.step = null;
   runner.detail = "";
   runner.browserId = null;
+  runner.proxy = null;
 
   const runRole = getAccountRole(name);
   const usePool = settings.poolMode && !CUSTOM_RUNNER;
@@ -524,6 +572,8 @@ async function launchRunnerProcess(name) {
       IVAC_HEADLESS: settings.headless ? "1" : "0",
       IVAC_RUN_MODE: runRole,
       IVAC_RADAR_INTERVAL_MS: String(settings.radarIntervalSeconds * 1000),
+      IVAC_DEFAULT_PROXY: settings.defaultProxy,
+      IVAC_PROXY_ON_FAIL: settings.proxyOnFail,
       ...(wsEndpoint ? { IVAC_BROWSER_WS: wsEndpoint } : {}),
     },
     stdio: ["ignore", "pipe", "pipe", "ipc"],
@@ -859,7 +909,7 @@ function broadcast(event) {
 
 function systemStatus() {
   return {
-    settings: { ...settings },
+    settings: { ...settings, defaultProxy: maskProxy(settings.defaultProxy) },
     circuitBreaker: circuitBreaker.status(),
     pool: browserPool.stats(),
     radar: getRadarSummary(),
@@ -886,6 +936,12 @@ function scheduleAccountBroadcast(name) {
   }, 120));
 }
 
+function plannedRoute(accountProxy = "") {
+  const choice = resolveProxy({ accountProxy, defaultProxy: settings.defaultProxy });
+  if (choice.error) return { source: choice.source, route: "Invalid proxy", error: choice.error };
+  return { source: choice.source, route: describeProxy(choice.proxy) };
+}
+
 async function accountView(name, { includeLogs = false } = {}) {
   const { named } = await loadNamedAccounts();
   const login = named[name];
@@ -894,6 +950,10 @@ async function accountView(name, { includeLogs = false } = {}) {
     name,
     role: getAccountRole(name),
     contact: login ? maskNumber(login.contactNumber) : "(no login)",
+    // The account's own proxy (password hidden), and the route it will use.
+    proxy: login?.proxy ? maskProxy(login.proxy) : "",
+    plannedRoute: plannedRoute(login?.proxy),
+    proxyRun: runner.proxy || null,
     hasLogin: Boolean(login),
     docs: await listDocs(name),
     state: runner.state,
@@ -947,6 +1007,8 @@ async function saveAccount(form) {
   const typedNumber = String(form.get("contactNumber") || "").replace(/\s+/g, "");
   const password = String(form.get("password") || "");
   const files = form.getAll("files").filter((file) => file && typeof file === "object" && file.size > 0);
+  // Absent: keep the saved proxy. Empty: no proxy (direct).
+  const proxyField = form.has("proxy") ? String(form.get("proxy") || "") : null;
   const docOrderRaw = form.get("docOrder");
 
   if (!NAME_PATTERN.test(name)) {
@@ -966,6 +1028,13 @@ async function saveAccount(form) {
     if (otherName !== name && other.contactNumber === contactNumber) {
       return { ok: false, error: `This number is already used by ${otherName}. One portal account cannot run twice.` };
     }
+  }
+
+  let proxy = existing?.proxy || "";
+  if (proxyField !== null) {
+    const accepted = acceptProxyInput(proxyField, existing?.proxy || "");
+    if (accepted.error) return { ok: false, error: `Proxy: ${accepted.error}` };
+    proxy = accepted.value;
   }
 
   const folder = path.join(DOC_ROOT, safeAccountName(name));
@@ -1046,7 +1115,11 @@ async function saveAccount(form) {
     shouldWriteDocs = buffers.length > 0;
   }
 
-  named[name] = { contactNumber, password: password.trim() ? password : existing.password };
+  named[name] = {
+    contactNumber,
+    password: password.trim() ? password : existing.password,
+    ...(proxy ? { proxy } : {}),
+  };
   await writeCredentialsJson(named);
 
   if (shouldWriteDocs && buffers.length) {
@@ -1308,7 +1381,11 @@ async function handle(req, res) {
   }
   if (req.method === "POST" && url.pathname === "/api/settings") {
     const body = await readJsonBody(req);
-    applySettingsUpdate(body, { persist: true });
+    try {
+      applySettingsUpdate(body, { persist: true });
+    } catch (error) {
+      return sendJson(res, 400, { ok: false, error: error.message });
+    }
     return sendJson(res, 200, { ok: true, ...systemStatus() });
   }
   if (req.method === "POST" && url.pathname === "/api/circuit-breaker/pause") {

@@ -50,7 +50,13 @@ export function parseAccounts(json) {
       continue;
     }
     seen.add(name.toLowerCase());
-    accounts.push({ name, contactNumber: value.contactNumber.trim(), password: value.password });
+    // Optional "proxy" (see proxy.js); empty means a direct connection.
+    accounts.push({
+      name,
+      contactNumber: value.contactNumber.trim(),
+      password: value.password,
+      proxy: typeof value.proxy === "string" ? value.proxy.trim() : "",
+    });
   }
   const numbers = new Map();
   for (const account of accounts) {

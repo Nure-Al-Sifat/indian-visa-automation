@@ -18,6 +18,7 @@ import { log } from "./logger.js";
 import { captureErrorSnapshot, startPageJournal } from "./journal.js";
 import { detectServerTrouble, gotoWithRecovery } from "./resilience.js";
 import { parseAccounts, planAccountRuns, safeAccountName } from "./accounts.js";
+import { checkRoute, decideOnFailure, describeProxy, resolveProxy, toPlaywrightProxy } from "./proxy.js";
 import {
   LIGHTWEIGHT_CHROME_ARGS,
   installLightweightRouting,
@@ -618,31 +619,80 @@ async function main() {
   let pooledBrowser = null;
   let context;
 
-  if (pooledWs) {
-    pooledBrowser = await chromium.connect(pooledWs);
-    const sessionPath = ACTIVE_USER
-      ? await loadExistingSessionPath(SESSIONS_ROOT, ACTIVE_USER)
-      : undefined;
-    context = await pooledBrowser.newContext({
-      viewport: null,
-      ...(sessionPath ? { storageState: sessionPath } : {}),
-    });
-    log.info(
-      `Connected to shared browser pool (isolated context${sessionPath ? ", restored saved session" : ""}).`,
-    );
-  } else {
+  // Optional proxy: the account's own, else the panel's default, else direct.
+  const proxyOnFail = process.env.IVAC_PROXY_ON_FAIL === "direct" ? "direct" : "stop";
+  const proxyChoice = resolveProxy({
+    accountProxy: credentials?.proxy || "",
+    defaultProxy: process.env.IVAC_DEFAULT_PROXY || "",
+  });
+  const reportProxy = (status, extra = {}) => sendToPanel({ type: "proxy", status, source: proxyChoice.source, ...extra });
+  let proxy = proxyChoice.proxy;
+  if (proxyChoice.error) {
+    log.error(`The ${proxyChoice.source === "account" ? "account's" : "default"} proxy cannot be used: ${proxyChoice.error}`);
+    reportProxy("failed", { route: "invalid proxy", error: proxyChoice.error });
+    if (proxyOnFail === "stop") {
+      throw new Error("Stopped before opening the portal because the proxy is invalid. Fix it in the panel, or set 'if the proxy fails' to use a direct connection.");
+    }
+    log.warn("Continuing without a proxy (setting: if the proxy fails, use a direct connection).");
+  }
+
+  const openContext = async (withProxy) => {
+    const proxyOption = toPlaywrightProxy(withProxy);
+    if (pooledWs) {
+      pooledBrowser = pooledBrowser || (await chromium.connect(pooledWs));
+      const sessionPath = ACTIVE_USER
+        ? await loadExistingSessionPath(SESSIONS_ROOT, ACTIVE_USER)
+        : undefined;
+      const pooledContext = await pooledBrowser.newContext({
+        viewport: null,
+        ...(proxyOption ? { proxy: proxyOption } : {}),
+        ...(sessionPath ? { storageState: sessionPath } : {}),
+      });
+      log.info(
+        `Connected to shared browser pool (isolated context${sessionPath ? ", restored saved session" : ""}).`,
+      );
+      return pooledContext;
+    }
     const hasNoDisplay = process.platform === "linux" && !process.env.DISPLAY && !process.env.WAYLAND_DISPLAY;
     const headless = process.env.IVAC_HEADLESS === "1" || (process.env.IVAC_HEADLESS !== "0" && hasNoDisplay);
     const channel = resolveChromeChannel();
-    context = await chromium.launchPersistentContext(BROWSER_DATA_PATH, {
+    return chromium.launchPersistentContext(BROWSER_DATA_PATH, {
       ...(channel ? { channel } : {}),
       headless,
       viewport: null,
+      ...(proxyOption ? { proxy: proxyOption } : {}),
       args: [
         ...LIGHTWEIGHT_CHROME_ARGS,
         ...(headless ? ["--window-size=1280,800"] : []),
       ],
     });
+  };
+
+  context = await openContext(proxy);
+  if (proxy) {
+    // Check the route before any portal page opens; the proxy then stays the
+    // same for the whole run.
+    log.info(`Network: proxy ${describeProxy(proxy)} (${proxyChoice.source === "account" ? "this account's proxy" : "default proxy"}). Checking it...`);
+    const check = await checkRoute(context, PORTAL_URL);
+    if (check.ok) {
+      log.success(`Proxy works (${check.ms} ms).`);
+      reportProxy("ok", { route: describeProxy(proxy), ms: check.ms });
+    } else {
+      reportProxy("failed", { route: describeProxy(proxy), error: check.error });
+      const next = decideOnFailure(proxyOnFail, check, proxy);
+      await context.close().catch(() => {});
+      if (next === "stop") {
+        // Disconnects from the shared pool (the pool's browser keeps running).
+        if (pooledBrowser) await pooledBrowser.close().catch(() => {});
+        throw new Error("Stopped before opening the portal because the proxy is not working. Fix the proxy in the panel, or set 'if the proxy fails' to use a direct connection.");
+      }
+      proxy = null;
+      context = await openContext(null);
+      reportProxy("direct", { route: "Direct (proxy failed)", fallback: true });
+    }
+  } else {
+    log.info("Network: direct connection (no proxy).");
+    if (!proxyChoice.error) reportProxy("direct", { route: "Direct (no proxy)" });
   }
 
   const assetRouter = await installLightweightRouting(context, { blockAssets });

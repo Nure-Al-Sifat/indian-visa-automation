@@ -1503,6 +1503,15 @@
             </div>
           </div>
 
+          <div class="field">
+            <div class="field-top">
+              <label for="fProxy">Proxy</label>
+              <span class="field-meta" id="proxyMeta">Optional</span>
+            </div>
+            <input type="text" id="fProxy" name="proxy" placeholder="http://user:pass@host:8080 or host:8080:user:pass" autocomplete="off" spellcheck="false">
+            <div class="field-help" style="font-size:12px;opacity:.75;margin-top:4px">Empty = the default proxy from Engine Settings, or a direct connection if there is none. Used from the next start.</div>
+          </div>
+
           <!-- Multi-PDF Webfile Upload Manager -->
           <div class="pdf-section">
             <div class="pdf-header">
@@ -1589,6 +1598,19 @@
             <label><input type="checkbox" id="setCbEnabled" checked> Adaptive Circuit Breaker</label>
             <label><input type="checkbox" id="setHeadless"> Headless Browser</label>
           </div>
+          <div class="settings-nums">
+            <div style="grid-column:1/-1">
+              <label for="setDefaultProxy">Default Proxy (accounts without their own)</label>
+              <input type="text" id="setDefaultProxy" placeholder="Empty = direct connection" autocomplete="off" spellcheck="false" style="width:100%">
+            </div>
+            <div style="grid-column:1/-1">
+              <label for="setProxyOnFail">If a proxy is not working at start</label>
+              <select id="setProxyOnFail">
+                <option value="stop">Stop that account and tell me</option>
+                <option value="direct">Continue with a direct connection</option>
+              </select>
+            </div>
+          </div>
           <div class="hybrid-row">
             <button type="button" class="sm primary" id="saveSettingsBtn">Apply Engine Settings</button>
             <span class="health-reason">Changes apply live to queued and newly started accounts (saved to panel-settings.json).</span>
@@ -1670,6 +1692,7 @@
             <span>•</span>
             <span class="docCountText"></span>
             <span class="pool-tag" hidden></span>
+            <span class="route-tag" style="font-size:11px;padding:1px 8px;border-radius:999px;border:1px solid #c9d3dc;white-space:nowrap"></span>
           </div>
         </div>
       </div>
@@ -2288,6 +2311,7 @@
     $("#fPassword").type = "password";
     $("#fPassword").placeholder = "Enter IVAC portal password";
     $("#pwMeta").textContent = "Required";
+    $("#fProxy").value = "";
     $("#formTitle").textContent = "Add Account";
     $("#formModePill").textContent = "New";
     $("#formModePill").className = "mode-pill";
@@ -2313,6 +2337,8 @@
     $("#fPassword").type = "password";
     $("#fPassword").placeholder = "Leave empty to keep current password";
     $("#pwMeta").textContent = "Optional on edit";
+    // Saved proxy with the password hidden; sending it back unchanged keeps it.
+    $("#fProxy").value = account.proxy || "";
 
     // Pre-populate ALL existing saved PDFs so user can add, reorder, swap, or remove individually!
     docItems = (account.docs || []).map((doc) => ({
@@ -2363,6 +2389,7 @@
     data.append("name", name);
     data.append("contactNumber", num);
     data.append("password", pw);
+    data.append("proxy", $("#fProxy").value.trim());
 
     const docOrder = [];
     let newIdx = 0;
@@ -2639,6 +2666,37 @@
     $(".name", node).textContent = name;
     $(".num", node).textContent = a.contact;
     $(".docCountText", node).textContent = `${a.docs.length} PDF${a.docs.length === 1 ? "" : "s"}`;
+
+    // Network route: what this run uses (once started), else what it will use.
+    const routeTag = $(".route-tag", node);
+    const run = a.proxyRun;
+    const planned = a.plannedRoute || { source: "direct", route: "Direct (no proxy)" };
+    let routeText;
+    let routeColor = "#5b6b7a";
+    if (run && run.status === "ok") {
+      routeText = `🟢 Proxy OK${run.ms ? ` (${run.ms} ms)` : ""}`;
+      routeColor = "#1d7a3a";
+    } else if (run && run.status === "failed") {
+      routeText = "🔴 Proxy failed";
+      routeColor = "#b3261e";
+    } else if (run && run.fallback) {
+      routeText = "🟠 Direct (proxy failed)";
+      routeColor = "#9a5b00";
+    } else if (planned.error) {
+      routeText = "🔴 Invalid proxy";
+      routeColor = "#b3261e";
+    } else if (planned.source === "direct") {
+      routeText = "⚪ Direct";
+    } else {
+      routeText = `🔵 ${planned.source === "account" ? "Proxy" : "Default proxy"}`;
+      routeColor = "#1f5fa8";
+    }
+    routeTag.textContent = routeText;
+    routeTag.style.color = routeColor;
+    routeTag.title = [
+      run?.route || planned.route,
+      run?.error || planned.error || "",
+    ].filter(Boolean).join(" — ");
 
     const poolTag = $(".pool-tag", node);
     if (a.browserId) {
@@ -3336,6 +3394,8 @@
     $("#setOnDemandJournal").checked = s.journalMode !== "full";
     $("#setCbEnabled").checked = Boolean(s.circuitBreakerEnabled);
     $("#setHeadless").checked = Boolean(s.headless);
+    $("#setDefaultProxy").value = s.defaultProxy || "";
+    $("#setProxyOnFail").value = s.proxyOnFail === "direct" ? "direct" : "stop";
   }
 
   function renderSystemStatus(update) {
@@ -3432,6 +3492,8 @@
       $("#setOnDemandJournal").checked = systemState.settings.journalMode !== "full";
       $("#setCbEnabled").checked = Boolean(systemState.settings.circuitBreakerEnabled);
       $("#setHeadless").checked = Boolean(systemState.settings.headless);
+      $("#setDefaultProxy").value = systemState.settings.defaultProxy || "";
+      $("#setProxyOnFail").value = systemState.settings.proxyOnFail === "direct" ? "direct" : "stop";
     }
   };
 
@@ -3447,6 +3509,8 @@
         journalMode: $("#setOnDemandJournal").checked ? "on-demand" : "full",
         circuitBreakerEnabled: $("#setCbEnabled").checked,
         headless: $("#setHeadless").checked,
+        defaultProxy: $("#setDefaultProxy").value.trim(),
+        proxyOnFail: $("#setProxyOnFail").value,
       });
       $("#settingsDrawer").hidden = true;
       renderSystemStatus(result);
