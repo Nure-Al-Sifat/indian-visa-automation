@@ -4774,7 +4774,9 @@
             $(".banner-text", banner).textContent =
               "⏳ Cloudflare / CAPTCHA check is waiting in browser.";
             bannerBtn.hidden = false;
-            bannerBtn.textContent = "Done";
+            const doneBusy = captchaDoneBusy.has(name);
+            bannerBtn.textContent = doneBusy ? "Working…" : "Done";
+            bannerBtn.disabled = doneBusy;
             bannerBtn.onclick = (e) => {
               e.stopPropagation();
               onCaptchaDoneClicked(name);
@@ -4917,54 +4919,82 @@
           $("#peekKeySelect").disabled = !ready;
           $("#peekKeyBtn").disabled = !ready;
         }
+        // Done: checks the account's browser for the CAPTCHA box and clicks it,
+        // whether or not Live Peek is open. It talks to the account directly,
+        // so it does not depend on the Peek window's state.
+        const captchaDoneBusy = new Set();
+        const waitMs = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+        async function captchaCheck(accountName) {
+          const res = await api(
+            "POST",
+            `/api/accounts/${encodeURIComponent(accountName)}/peek`,
+          );
+          const boxes = Array.isArray(res.captchaBoxes) ? res.captchaBoxes : [];
+          lastCaptchaBoxesByAccount.set(accountName, boxes);
+          return { boxes, viewport: res.viewport || null };
+        }
+
         async function onCaptchaDoneClicked(accountName) {
           if (!accountName) return;
-          let boxes = [];
-
-          if (
+          if (captchaDoneBusy.has(accountName)) {
+            toast(`${accountName}: Done is already working…`, "info", 2000);
+            return;
+          }
+          captchaDoneBusy.add(accountName);
+          if (cards.has(accountName)) render(accountName);
+          const peekShowsThis = () =>
             peekAccountName === accountName &&
-            $("#peekModal").classList.contains("open")
-          ) {
-            await refreshPeek();
-            boxes = peekCaptchaBoxes;
-          } else {
+            $("#peekModal").classList.contains("open");
+          try {
+            let check;
             try {
-              const res = await api(
-                "POST",
-                `/api/accounts/${encodeURIComponent(accountName)}/peek`,
-              );
-              boxes = Array.isArray(res.captchaBoxes) ? res.captchaBoxes : [];
-              lastCaptchaBoxesByAccount.set(accountName, boxes);
-              if (res.viewport) peekViewport = res.viewport;
+              check = await captchaCheck(accountName);
             } catch (error) {
+              toast(`Could not check ${accountName}: ${error.message}`, "err", 4000);
+              return;
+            }
+            if (check.boxes.length === 0) {
+              const stillWaiting = isWaitingForCloudflare(accounts.get(accountName) || {});
               toast(
-                `Could not check ${accountName}: ${error.message}`,
-                "err",
-                3500,
+                stillWaiting
+                  ? `${accountName}: no CAPTCHA box is visible on the page right now. If it is still stuck, open Live Peek to look.`
+                  : `Done (${accountName}) — Cloudflare / CAPTCHA cleared!`,
+                stillWaiting ? "warn" : "ok",
+                4000,
               );
               return;
             }
-          }
-
-          if (boxes.length === 0) {
+            const box = check.boxes[0];
+            const x = Math.round(box.x + box.width / 2);
+            const y = Math.round(box.y + box.height / 2);
+            try {
+              await api(
+                "POST",
+                `/api/accounts/${encodeURIComponent(accountName)}/interaction`,
+                { action: "click", x, y },
+              );
+            } catch (error) {
+              toast(`${accountName}: the click could not be sent: ${error.message}`, "err", 4000);
+              return;
+            }
+            toast(`${accountName}: clicked the CAPTCHA box. Checking…`, "ok", 2500);
+            // Give the check a few seconds, then look again.
+            await waitMs(4000);
+            try {
+              check = await captchaCheck(accountName);
+            } catch {
+              check = null;
+            }
+            if (check && check.boxes.length === 0) {
+              toast(`Done (${accountName}) — Cloudflare / CAPTCHA cleared!`, "ok", 3500);
+            } else if (check) {
+              toast(`${accountName}: the CAPTCHA is still showing. Click Done again, or open Live Peek.`, "warn", 5000);
+            }
+          } finally {
+            captchaDoneBusy.delete(accountName);
             if (cards.has(accountName)) render(accountName);
-            toast(
-              `Done (${accountName}) — Cloudflare / CAPTCHA cleared!`,
-              "ok",
-              3500,
-            );
-          } else {
-            const firstBox = boxes[0];
-            const cx = Math.round(firstBox.x + firstBox.width / 2);
-            const cy = Math.round(firstBox.y + firstBox.height / 2);
-
-            const prevPeekAccount = peekAccountName;
-            peekAccountName = accountName;
-            if (!peekViewport) peekViewport = { width: 1280, height: 720 };
-
-            await sendManualInteraction("click", { x: cx, y: cy });
-
-            peekAccountName = prevPeekAccount;
+            if (peekShowsThis()) await refreshPeek().catch(() => {});
           }
         }
 
@@ -6109,8 +6139,8 @@
         // ---------- CAPTCHA alert ----------
         // A Cloudflare check often passes by itself. If it is still waiting
         // 5 seconds after it appeared, call the operator: sound, highlighted
-        // card, tab title, desktop notification, and the account's Live Peek
-        // with the Done button. The operator does the click.
+        // card, tab title and desktop notification. The operator clicks Done
+        // on the card (Live Peek does not need to be open).
         const CAPTCHA_ALERT_DELAY_MS = 5_000;
         const CAPTCHA_REMIND_MS = 20_000;
         const captchaSeenAt = new Map(); // account -> when the wait was first seen
@@ -6139,13 +6169,13 @@
           try {
             if (!("Notification" in window) || Notification.permission !== "granted") return;
             const note = new Notification(`CAPTCHA waiting: ${name}`, {
-              body: "The Cloudflare check did not pass by itself. Open the panel and click Done.",
+              body: "The Cloudflare check did not pass by itself. Click Done on its card.",
               tag: `ivac-captcha-${name}`,
               requireInteraction: true,
             });
             note.onclick = () => {
               window.focus();
-              openPeekModal(name);
+              cards.get(name)?.scrollIntoView({ behavior: "smooth", block: "center" });
               note.close();
             };
           } catch {}
@@ -6159,18 +6189,11 @@
           updateCaptchaTitle();
           if (reminder) return;
           toast(
-            `⚠ ${name}: the CAPTCHA did not pass by itself in 5 seconds. Click Done in Live Peek.`,
+            `⚠ ${name}: the CAPTCHA did not pass by itself in 5 seconds. Click Done on its card.`,
             "warn",
             12000,
           );
           showCaptchaNotification(name);
-          // Open this account's Peek unless the operator is already looking at another one.
-          const peekOpen = $("#peekModal").classList.contains("open");
-          if (!peekOpen) {
-            openPeekModal(name);
-          } else if (peekAccountName !== name) {
-            toast(`Also waiting: ${name} (open its Peek after this one).`, "warn", 8000);
-          }
           cards.get(name)?.scrollIntoView({ behavior: "smooth", block: "nearest" });
         }
 
