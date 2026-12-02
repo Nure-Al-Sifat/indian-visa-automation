@@ -3079,9 +3079,14 @@ const SIGN_IN_SILENCE_BEFORE_RECLICK_MS = 90_000;
 const MAX_SIGN_IN_RECLICKS = 2;
 const SIGN_IN_FAILED_PATTERN = /sign\s*in failed|internal server error|server error|bad gateway|service unavailable|failed to fetch|network error|request failed/i;
 const MAX_FAILED_SIGN_IN_RETRIES = 8;
+// Seen live (2 Dec 2026): sign-in_v2 answers HTTP 429 "Too many OTP requests.
+// Please try again after the current time window." Every further Sign In
+// click is another OTP request, so the account stops and the panel asks.
+export const OTP_LIMIT_PATTERN = /too many otp requests|after the current time window|otp (?:request )?limit|maximum (?:number of )?otp/i;
+const SIGN_IN_API_PATTERN = /\/auth\/sign-in/i;
 const OTP_SENT_BUT_STUCK_MS = 20_000;
 
-async function waitForAuthenticationOutcome(page, afterOtp = false, timeout = 10 * 60_000) {
+export async function waitForAuthenticationOutcome(page, afterOtp = false, timeout = 10 * 60_000) {
   let lastHeartbeat = 0;
   let sawAlert = false;
   const started = Date.now();
@@ -3094,6 +3099,15 @@ async function waitForAuthenticationOutcome(page, afterOtp = false, timeout = 10
   let signInFailedAt = 0;
   let retryAfterMs = 0;
   let failedRetries = 0;
+  // The sign-in API itself says when the OTP limit is reached (HTTP 429).
+  let otpLimitAnswer = "";
+  const onSignInAnswer = async (response) => {
+    if (response.status() !== 429 || !SIGN_IN_API_PATTERN.test(response.url())) return;
+    const body = await response.text().catch(() => "");
+    otpLimitAnswer = OTP_LIMIT_PATTERN.test(body) ? (body.match(/"message"\s*:\s*"([^"]+)"/)?.[1] || "Too many OTP requests") : "Too many requests (HTTP 429)";
+  };
+  page.on("response", onSignInAnswer);
+  try {
   while (!page.isClosed() && Date.now() < deadline) {
     if (!await waitForPortalNoticesClosed(page, 2_000)) {
       return "closed";
@@ -3109,6 +3123,13 @@ async function waitForAuthenticationOutcome(page, afterOtp = false, timeout = 10
 
     const now = Date.now();
     const notices = await readPortalNotifications(page);
+    const limitNotice = notices.find((text) => OTP_LIMIT_PATTERN.test(text));
+    if (!afterOtp && (limitNotice || otpLimitAnswer)) {
+      const reason = `This number has reached the portal's OTP limit ("${(limitNotice || otpLimitAnswer).replace(/^sign\s*in failed\s*/i, "").slice(0, 120)}")`;
+      log.error(`${reason}. Not pressing Sign In again: each try asks for another OTP and can make the block longer. Sign in again from the panel after the portal's time window.`);
+      sendToPanel({ type: "problem", reason, page: "Sign in" });
+      return "otp-limit";
+    }
     if (!afterOtp && !otpSentAt && notices.some((text) => OTP_SENT_PATTERN.test(text))) {
       otpSentAt = now;
       lastActivity = now;
@@ -3189,6 +3210,9 @@ async function waitForAuthenticationOutcome(page, afterOtp = false, timeout = 10
       lastHeartbeat = now;
     }
     await page.waitForTimeout(300).catch(() => {});
+  }
+  } finally {
+    page.off("response", onSignInAnswer);
   }
   return "closed";
 }
