@@ -366,7 +366,14 @@ async function hasBlockingPortalNotice(page) {
   return await findActivePortalNotice(page) !== null;
 }
 
+// Seen live (2 Dec 2026, 06:14): on a busy portal (or through a proxy) a
+// notice can take longer than 2 seconds to close after its X is clicked, and
+// a step that gave up then stopped the whole booking. So every caller gets
+// at least 15 seconds; it still returns at once when no notice is open.
+const MIN_NOTICE_WAIT_MS = 15_000;
+
 async function waitForPortalNoticesClosed(page, timeout = 30_000) {
+  timeout = Math.max(timeout, MIN_NOTICE_WAIT_MS);
   let lastCloseAttempt = 0;
   let lastNoticeMessage = 0;
   const deadline = Date.now() + timeout;
@@ -2901,7 +2908,15 @@ async function pollOtpOrAuth(page, promptMessage, isPromptDone, timeout) {
       }
     }
     if (!await waitForPortalNoticesClosed(page, 2_000)) {
-      return "closed";
+      // A notice that will not close is not a failed sign-in: when the
+      // portal shows the logged-in page under it, carry on (later steps
+      // close notices again). Otherwise keep waiting.
+      if (!await isOtpPageVisible(page, "") && await isAlreadyLoggedIn(page)) {
+        log.warn("A portal notice is still open, but sign-in has completed; continuing.");
+        return "authenticated";
+      }
+      await page.waitForTimeout(1_000).catch(() => {});
+      continue;
     }
     const pageText = await page.locator("body").innerText({ timeout: 1_000 }).catch(() => "");
 

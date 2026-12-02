@@ -476,6 +476,18 @@ function handleRunnerMessage(runner, message) {
         detail: `${message.method || "GET"} ${message.path || "/"}`,
       });
       break;
+    case "situation":
+      // What the account's browser is doing right now (see src/situation.js).
+      runner.situation = {
+        state: message.state,
+        key: message.key || null,
+        label: message.label || "",
+        detail: message.detail || "",
+        since: message.since || Date.now(),
+        heal: message.heal || null,
+        receivedAt: Date.now(),
+      };
+      break;
     case "captcha":
       // Sent by the account the moment a CAPTCHA appears or clears.
       runner.captcha = { waiting: Boolean(message.waiting), since: message.time || Date.now(), path: message.path || "" };
@@ -544,6 +556,7 @@ async function launchRunnerProcess(name) {
   runner.browserId = null;
   runner.proxy = null;
   runner.captcha = null;
+  runner.situation = null;
 
   const runRole = getAccountRole(name);
   const usePool = settings.poolMode && !CUSTOM_RUNNER && !settings.extensionsEnabled;
@@ -988,6 +1001,7 @@ async function accountView(name, { includeLogs = false } = {}) {
     plannedRoute: plannedRoute(login?.proxy),
     proxyRun: runner.proxy || null,
     captcha: runner.child ? runner.captcha || null : null,
+    situation: runner.child ? runner.situation || null : null,
     hasLogin: Boolean(login),
     docs: await listDocs(name),
     state: runner.state,

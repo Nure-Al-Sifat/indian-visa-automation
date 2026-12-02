@@ -21,6 +21,7 @@ import { detectServerTrouble, gotoWithRecovery } from "./resilience.js";
 import { parseAccounts, planAccountRuns, safeAccountName } from "./accounts.js";
 import { checkRoute, decideOnFailure, describeProxy, resolveProxy, toPlaywrightProxy } from "./proxy.js";
 import { startCaptchaWatch } from "./captcha-watch.js";
+import { AutoResume, createNetworkTracker, readSituation } from "./situation.js";
 import {
   buildChromeArgs,
   discoverExtensions,
@@ -808,6 +809,51 @@ async function main() {
   });
   context.on("close", stopCaptchaWatch);
 
+  // Situation: what this browser is doing right now (loading, ready on a
+  // page, CAPTCHA, server trouble, stalled). A slow portal shows as
+  // "loading" for as long as it takes; it is never treated as stuck. Sent to
+  // the panel every 3 seconds and used by the auto-resume below.
+  const network = createNetworkTracker(context);
+  const blankSince = new Map();
+  let latestSituation = null;
+  let healStatus = null;
+  let situationKey = "";
+  let situationSince = Date.now();
+  let situationBusy = false;
+  const situationTimer = setInterval(async () => {
+    if (situationBusy) return;
+    situationBusy = true;
+    try {
+      const target = getLatestOpenPage();
+      const situation = await readSituation(target, {
+        network,
+        detectPage: (candidate) => booking.detectPortalPage(candidate),
+        blankSince: blankSince.get(target) ?? null,
+      });
+      if (situation.blank) {
+        if (!blankSince.has(target)) blankSince.set(target, Date.now());
+      } else {
+        blankSince.delete(target);
+      }
+      const key = `${situation.state}|${situation.key || ""}|${situation.label}`;
+      if (key !== situationKey) {
+        situationKey = key;
+        situationSince = Date.now();
+      }
+      latestSituation = { ...situation, since: situationSince };
+      sendToPanel({ type: "situation", ...latestSituation, heal: healStatus });
+    } catch {
+      // A check that fails (page closing, navigation) is simply retried.
+    } finally {
+      situationBusy = false;
+    }
+  }, 3_000);
+  situationTimer.unref?.();
+  context.on("close", () => {
+    clearInterval(situationTimer);
+    network.stop();
+  });
+
   const findCaptchaBoxes = async (target, viewport) => {
     const providerPattern = /challenges\.cloudflare\.com|recaptcha|hcaptcha/i;
     const checkboxSelectors = [
@@ -1116,6 +1162,35 @@ async function main() {
       activePage = open[open.length - 1] || activePage;
       return activePage;
     };
+    // Auto-resume: when the booking flow has stopped but the browser sits on a
+    // booking page that has finished loading and stays idle, continue from
+    // that page by itself (the same as pressing Resume). It never acts while
+    // a page is still loading, however long the portal takes, nor on the
+    // payment page; it waits longer after each try and gives up after 5 tries
+    // in 10 minutes (sign-in at most twice), then says so on the panel.
+    const autoResume = new AutoResume();
+    const startHealer = () => {
+      autoResume.reset();
+      const timer = setInterval(() => {
+        if (resumeRequest || !latestSituation) return;
+        const situation = latestSituation;
+        const decision = autoResume.decide(situation);
+        healStatus = decision.status;
+        if (decision.action === "limit" && decision.first) {
+          log.error(`Auto-resume stopped: the booking could not get past "${situation.label}" after several tries in 10 minutes. Check the browser (Live Peek) and press Resume.`);
+        }
+        if (decision.action !== "resume") return;
+        log.warn(`Auto-resume (try ${decision.attempt} of ${autoResume.limit}): the booking had stopped while "${situation.label}" is loaded and idle for ${Math.round(decision.delay / 1000)}s; continuing from this page.`);
+        const target = currentPage();
+        resumeRequest = { page: target, current: { key: situation.key || "unknown", label: situation.label } };
+        menuAbort?.abort();
+      }, 1_000);
+      return () => {
+        clearInterval(timer);
+        healStatus = null;
+      };
+    };
+
     const watch = async () => {
       const initialKeys = new Map();
       for (const openPage of context.pages()) {
@@ -1124,7 +1199,7 @@ async function main() {
           (await booking.detectPortalPage(openPage)).key,
         );
       }
-      stopWatching = startPortalWatcher(context, {
+      const stopPortalWatch = startPortalWatcher(context, {
         initialKeys,
         onEnterBookingPage: (targetPage, current) => {
           if (resumeRequest) return;
@@ -1132,6 +1207,11 @@ async function main() {
           menuAbort?.abort();
         },
       });
+      const stopHealer = startHealer();
+      stopWatching = () => {
+        stopPortalWatch();
+        stopHealer();
+      };
     };
     await watch();
 

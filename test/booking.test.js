@@ -1632,3 +1632,56 @@ test("selectCalendarDateAndContinue switches to another available date when curr
   }
 });
 
+
+test("a notice that is slow to close after OTP does not stop the booking (seen live 2 Dec 2026)", { timeout: 120_000 }, async () => {
+  const browser = await chromium.launch({ channel: "chrome", headless: true });
+  try {
+    const page = await browser.newPage();
+    await page.setContent('<button id="take">Take Your Appointment</button>');
+    await page.locator("#take").evaluate((button) => button.addEventListener("click", () => {
+      document.body.innerHTML = `
+        <h1>Sign In</h1>
+        <label for="contact">Your Contact Number</label><input id="contact" type="tel">
+        <label for="password">Password</label><input id="password" type="password" placeholder="Enter your password">
+        <button>Sign In Now</button>
+      `;
+    }));
+    // After OTP: the dashboard with an Important Notice that takes 5 seconds
+    // to go away after its X is clicked (a busy portal / slow proxy).
+    const showDashboard = async () => {
+      await page.setContent(`
+        <button id="takeAfterLogin">Take Your Appointment</button>
+        <button>Logout</button>
+        <section role="dialog" id="postOtpNotice">
+          <button aria-label="Close">×</button>
+          <h2>Important Notice</h2>
+        </section>
+      `);
+      await page.locator("#postOtpNotice button").evaluate((button) => button.addEventListener("click", () => {
+        setTimeout(() => { button.closest("[role=dialog]").hidden = true; }, 5_000);
+      }));
+      await page.locator("#takeAfterLogin").evaluate((button) => button.addEventListener("click", () => {
+        document.documentElement.dataset.takeClicked = "yes";
+        document.body.innerHTML = '<h1>Payment Details</h1><button id="pay">Pay Now</button>';
+      }));
+    };
+    const prompts = {
+      async question(message) {
+        if (message.startsWith("Enter your contact number")) {
+          await page.setContent('<h1>Verify OTP</h1><label for="otp">OTP</label><input id="otp" type="text"><button id="verify">Verify OTP</button>');
+          return "";
+        }
+        if (message.startsWith("Enter the OTP in the browser")) {
+          await showDashboard();
+          return "";
+        }
+        return "";
+      },
+    };
+    await runGuidedBookingFlow(page, prompts);
+    assert.equal(await page.evaluate(() => document.documentElement.dataset.takeClicked || ""), "yes", "continues to Take Your Appointment once the notice closes");
+    assert.equal(await page.locator("#pay").isVisible(), true, "stops at payment");
+  } finally {
+    await browser.close();
+  }
+});

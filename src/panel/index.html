@@ -2982,6 +2982,11 @@
                   "
                 ></span>
               </div>
+              <div
+                class="situation-line"
+                hidden
+                style="font-size: 12px; margin-top: 4px; font-weight: 600"
+              ></div>
             </div>
           </div>
           <div class="spacer"></div>
@@ -4614,6 +4619,8 @@
           ]
             .filter(Boolean)
             .join(" — ");
+
+          renderSituation(node, a);
 
           // Latest SMS for this account.
           const smsTag = $(".sms-tag", node);
@@ -6282,6 +6289,65 @@
           },
           { once: true },
         );
+
+        // ---------- Situation line ----------
+        // What the account's browser is doing right now, reported by the
+        // account every 3 seconds (src/situation.js). A slow portal shows as
+        // "loading" with a timer; it is not treated as stuck.
+        function situationSeconds(ms) {
+          const s = Math.max(0, Math.round(ms / 1000));
+          return s >= 60 ? `${Math.floor(s / 60)}m ${s % 60}s` : `${s}s`;
+        }
+
+        function renderSituation(node, a) {
+          const line = $(".situation-line", node);
+          if (!line) return;
+          const s = a.active ? a.situation : null;
+          if (!s) {
+            line.hidden = true;
+            return;
+          }
+          const forTime = s.since ? ` · ${situationSeconds(Date.now() - s.since)}` : "";
+          let text;
+          let color;
+          if (s.heal && s.heal.limit) {
+            text = `🔴 Auto-resume stopped on ${s.heal.page || s.label}. Check Live Peek, then press Resume.`;
+            color = "#b3261e";
+          } else if (s.heal && typeof s.heal.inMs === "number") {
+            const leftMs = s.heal.inMs - (Date.now() - (s.receivedAt || Date.now()));
+            text = `🔁 Stopped on ${s.heal.page || s.label}: auto-resume in ${situationSeconds(leftMs)} (try ${s.heal.attempt} of ${s.heal.of})`;
+            color = "#9a5b00";
+          } else if (s.state === "loading") {
+            text = `⏳ ${s.label} (portal is slow; waiting)${forTime}`;
+            color = "#1f5fa8";
+          } else if (s.state === "captcha") {
+            text = `🟠 ${s.label}${forTime}`;
+            color = "#9a5b00";
+          } else if (s.state === "server-trouble") {
+            text = `🔴 Portal problem: ${s.label}${forTime}`;
+            color = "#b3261e";
+          } else if (s.state === "stalled") {
+            text = `🔴 ${s.label}${forTime}`;
+            color = "#b3261e";
+          } else if (s.state === "closed") {
+            text = "⚪ No open page";
+            color = "#5b6b7a";
+          } else {
+            text = `🟢 On: ${s.label}${forTime}`;
+            color = "#1d7a3a";
+          }
+          line.hidden = false;
+          line.textContent = text;
+          line.style.color = color;
+          line.title = s.detail || "";
+        }
+
+        setInterval(() => {
+          for (const [name, a] of accounts) {
+            const node = cards.get(name);
+            if (node && a.active && a.situation) renderSituation(node, a);
+          }
+        }, 1000);
 
         setInterval(() => {
           renderOtpBar();
