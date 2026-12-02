@@ -59,6 +59,52 @@ const TOAST_TROUBLE = [
 export const OTP_SENT_PATTERN = /otp sent|verification code has been sent|code (?:has been )?sent to your/i;
 export const OTP_REJECTED_PATTERN = /(?:invalid|incorrect|wrong|expired|mismatch(?:ed)?)\s*(?:otp|code|verification)|(?:otp|code|verification code)\s*(?:is\s*)?(?:invalid|incorrect|wrong|expired|not valid)|otp\s+has\s+expired/i;
 
+// Seen live: under heavy load a page load or reload can take 1.5-2 minutes.
+// Starting it again throws the running one away (and it starts from zero),
+// so these helpers wait while the portal is still answering.
+
+// When the portal last sent or answered anything for this page.
+const activityByPage = new WeakMap();
+export function portalQuietFor(page) {
+  if (!activityByPage.has(page)) {
+    const state = { last: Date.now(), pending: 0 };
+    const busy = () => { state.last = Date.now(); };
+    page.on("request", () => { state.pending += 1; busy(); });
+    page.on("requestfinished", () => { state.pending = Math.max(0, state.pending - 1); busy(); });
+    page.on("requestfailed", () => { state.pending = Math.max(0, state.pending - 1); busy(); });
+    page.on("framenavigated", busy);
+    activityByPage.set(page, state);
+  }
+  const state = activityByPage.get(page);
+  return state.pending > 0 ? 0 : Date.now() - state.last;
+}
+
+// Waits while a page is empty but the portal is still working on it.
+// Returns "loaded" (the page has content), "quiet" (empty and the portal sent
+// nothing for quietMs), "timeout" or "closed".
+export async function waitWhileLoading(page, { maxMs = 4 * 60_000, quietMs = 60_000 } = {}) {
+  portalQuietFor(page);
+  const started = Date.now();
+  let announced = false;
+  while (!page.isClosed() && Date.now() - started < maxMs) {
+    // A page check that does not answer within 4s means a navigation is
+    // still waiting for the portal: that is activity, not quiet.
+    const length = await Promise.race([
+      page.evaluate(() => (document.body?.innerText || "").trim().length).catch(() => -1),
+      new Promise((resolve) => setTimeout(() => resolve(-2), 4_000)),
+    ]);
+    if (length >= 20) return "loaded";
+    const waitingForAnswer = length === -2;
+    if (!waitingForAnswer && portalQuietFor(page) >= quietMs) return "quiet";
+    if (!announced && Date.now() - started >= 10_000) {
+      announced = true;
+      log.waiting("The page is still loading (the portal is slow); waiting instead of starting it again.");
+    }
+    await page.waitForTimeout(2_000).catch(() => {});
+  }
+  return page.isClosed() ? "closed" : "timeout";
+}
+
 // Grows 5s, 10s, 20s, 40s ... up to the cap; rate limits start higher.
 export function backoffDelay(attempt, { base = 5_000, cap = 60_000 } = {}) {
   return Math.min(cap, base * 2 ** Math.max(0, attempt - 1));
@@ -164,18 +210,13 @@ export async function waitOutServerTrouble(page, { maxWait = 15 * 60_000, reason
     if (trouble.key === "blank") {
       // Seen live: a page that is only loading slowly looks blank for a while,
       // and a reload on this busy portal takes long to finish (and on the
-      // upload page sends it back to the booking guide). So wait up to 30s for
-      // content first, and never reload the upload page.
-      const blankDeadline = Date.now() + 30_000;
-      let stillBlank = true;
-      while (!page.isClosed() && Date.now() < blankDeadline) {
-        await page.waitForTimeout(2_000).catch(() => {});
-        const again = await detectServerTrouble(page);
-        if (!again || again.key !== "blank") { stillBlank = false; break; }
-      }
-      if (!stillBlank) continue;
+      // upload page sends it back to the booking guide). So wait while the
+      // portal is still working on it (up to 4 minutes); reload only once it
+      // has been quiet for a minute, and never reload the upload page.
+      const loading = await waitWhileLoading(page, { maxMs: 4 * 60_000, quietMs: 60_000 });
+      if (loading === "loaded" || loading === "closed") continue;
       if (/\/appointment\/file-upload/.test(page.url())) {
-        log.warn("The upload page stayed blank for 30s; waiting instead of reloading (a reload would leave the upload page).");
+        log.warn("The upload page stayed blank; waiting instead of reloading (a reload would leave the upload page).");
         continue;
       }
     }
@@ -201,6 +242,17 @@ export async function gotoWithRecovery(page, url, { attempts = 8 } = {}) {
     try {
       await page.goto(url, { waitUntil: "domcontentloaded", timeout: 60_000 });
     } catch (error) {
+      // Slow, not failed: the browser keeps loading after the time limit.
+      // Wait for it instead of opening the page again from zero.
+      if (/timeout/i.test(error.message) && !page.isClosed()) {
+        log.waiting(`Opening ${new URL(url).pathname} is taking over a minute (the portal is slow); waiting for it instead of starting again.`);
+        const loading = await waitWhileLoading(page, { maxMs: 4 * 60_000, quietMs: 60_000 });
+        if (loading === "loaded") {
+          if (await waitOutServerTrouble(page, { reason: `opening ${new URL(url).pathname}`, maxWait: 10 * 60_000 })) return true;
+          continue;
+        }
+        if (loading === "closed") return false;
+      }
       const delay = backoffDelay(attempt);
       log.warn(`Could not open ${new URL(url).pathname} (${error.message.split("\n")[0]}). Retrying in ${Math.round(delay / 1000)}s (attempt ${attempt} of ${attempts}).`);
       await page.waitForTimeout(delay).catch(() => {});

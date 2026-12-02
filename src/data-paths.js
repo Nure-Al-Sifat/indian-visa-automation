@@ -33,7 +33,7 @@ export const IS_CONTAINER = existsSync("/.dockerenv") || Boolean(process.env.DOC
 
 // What is copied from the project folder the first time IVAC_DATA_DIR is used
 // (logs and browser profiles are left behind: large and not needed).
-const CARRY_OVER = ["credentials.json", "doc_file", "sms", "sms-tokens.json", "panel-settings.json", "sessions"];
+const CARRY_OVER = ["credentials.json", "doc_file", "sms", "sms-tokens.json", "panel-settings.json", "custom-rules.json", "sessions"];
 
 async function hasAccounts(file) {
   try {

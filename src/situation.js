@@ -22,6 +22,7 @@ export const STALLED_AFTER_MS = 2 * 60_000;
 // Follows the portal's network traffic for one browser context.
 export function createNetworkTracker(context, { hostPattern = PORTAL_HOST_PATTERN, now = () => Date.now() } = {}) {
   const inflight = new Map(); // request -> start time
+  const recent = []; // last portal API calls: { method, path, status, at }
   let lastActivity = 0;
   const isPortal = (request) => {
     try {
@@ -38,9 +39,20 @@ export function createNetworkTracker(context, { hostPattern = PORTAL_HOST_PATTER
   const onDone = (request) => {
     if (inflight.delete(request)) lastActivity = now();
   };
+  const onResponse = (response) => {
+    const request = response.request();
+    if (!isPortal(request) || !["xhr", "fetch"].includes(request.resourceType())) return;
+    let pathname = "";
+    try {
+      pathname = new URL(request.url()).pathname;
+    } catch {}
+    recent.push({ method: request.method(), path: pathname, status: response.status(), at: now() });
+    if (recent.length > 15) recent.shift();
+  };
   context.on("request", onRequest);
   context.on("requestfinished", onDone);
   context.on("requestfailed", onDone);
+  context.on("response", onResponse);
   return {
     // Requests still open (ignoring ones open for over 2 minutes: long polls).
     pending() {
@@ -49,6 +61,9 @@ export function createNetworkTracker(context, { hostPattern = PORTAL_HOST_PATTER
       for (const started of inflight.values()) if (started >= cutoff) count += 1;
       return count;
     },
+    recentCalls() {
+      return recent.slice();
+    },
     idleFor() {
       return lastActivity ? now() - lastActivity : Number.POSITIVE_INFINITY;
     },
@@ -56,6 +71,7 @@ export function createNetworkTracker(context, { hostPattern = PORTAL_HOST_PATTER
       context.off("request", onRequest);
       context.off("requestfinished", onDone);
       context.off("requestfailed", onDone);
+      context.off("response", onResponse);
     },
   };
 }
@@ -133,7 +149,9 @@ export async function readSituation(page, { network = null, detectPage, blankSin
 // It acts only on a booking page that has finished loading and stayed idle
 // (or a page stalled for minutes), never while loading or on payment. Each
 // try waits longer; at most 5 tries (2 for sign-in) in 10 minutes.
-export const HEALABLE_PAGES = new Set(["dashboard", "login", "otp", "booking-guide", "webfile", "mission", "waiting", "time-slot", "declaration"]);
+// Not "login": signing in again uses one of the day's 3 OTPs, so that is
+// left to the operator (the panel asks).
+export const HEALABLE_PAGES = new Set(["dashboard", "otp", "booking-guide", "webfile", "mission", "waiting", "time-slot", "declaration"]);
 
 export class AutoResume {
   constructor({ delays = [10_000, 20_000, 40_000, 60_000, 60_000], limit = 5, loginLimit = 2, windowMs = 10 * 60_000, now = () => Date.now() } = {}) {

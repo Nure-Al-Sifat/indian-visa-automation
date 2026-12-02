@@ -2174,6 +2174,7 @@
       </div>
       <div class="notice" id="legacyNotice"></div>
       <div class="notice" id="storageNotice"></div>
+      <div class="notice" id="problemNotice"></div>
 
       <!-- Summary KPI Strip -->
       <section class="stats-grid" aria-label="Booking overview">
@@ -2987,6 +2988,7 @@
                 hidden
                 style="font-size: 12px; margin-top: 4px; font-weight: 600"
               ></div>
+              <div class="unknown-box" hidden style="margin-top: 6px"></div>
             </div>
           </div>
           <div class="spacer"></div>
@@ -4621,6 +4623,8 @@
             .join(" — ");
 
           renderSituation(node, a);
+          renderUnknownBox(node, a);
+          renderProblemNotice();
 
           // Latest SMS for this account.
           const smsTag = $(".sms-tag", node);
@@ -6146,7 +6150,16 @@
           source.onmessage = (event) => {
             const message = JSON.parse(event.data);
             if (message.type === "account") upsertAccount(message.account);
-            else if (message.type === "sms") {
+            else if (message.type === "unknown-event") {
+              playChime();
+              toast(`⚠ ${message.name}: ${message.event?.title || "unknown page"}. Open its Details on the card.`, "warn", 9000);
+            } else if (message.type === "problem") {
+              playChime();
+              toast(`⚠ ${message.name}: ${message.problem?.reason || "problem"}. The panel asks before restarting it.`, "warn", 9000);
+            } else if (message.type === "rules") {
+              unknownRules = message.rules || [];
+              if (unknownOpen) renderUnknownRules();
+            } else if (message.type === "sms") {
               smsList.unshift(message.sms);
               renderSmsTable();
               const m = message.sms;
@@ -6290,6 +6303,247 @@
           { once: true },
         );
 
+        // ---------- Unknown pages / popups / messages ----------
+        // The account reports anything it does not recognise, with details;
+        // the operator can act on it here or teach a rule for next time.
+        let unknownRules = [];
+        let unknownOpen = null; // { name, id }
+        const KIND_LABEL = {
+          "unknown-page": "Unrecognised page",
+          "page-conflict": "Page identity unclear",
+          "unknown-popup": "Unknown popup",
+          "unknown-message": "Unknown portal message",
+        };
+
+        function renderUnknownBox(node, a) {
+          const box = $(".unknown-box", node);
+          if (!box) return;
+          const events = a.unknownEvents || [];
+          if (!events.length) {
+            box.hidden = true;
+            box.innerHTML = "";
+            return;
+          }
+          box.hidden = false;
+          box.innerHTML = events.slice(0, 3).map((event) => `
+            <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;border:1px solid #f0a020;background:#fff8ec;border-radius:8px;padding:5px 8px;margin-top:4px;font-size:12px">
+              <b>⚠ ${esc(KIND_LABEL[event.kind] || event.kind)}</b>
+              <span style="flex:1;min-width:140px">${esc(event.title)} · ${fmtTime(event.time)}</span>
+              <button type="button" class="btn xs" data-unknown-open="${esc(a.name)}|${esc(event.id)}">Details</button>
+              <button type="button" class="btn xs" data-unknown-dismiss="${esc(a.name)}|${esc(event.id)}">Dismiss</button>
+            </div>`).join("") + (events.length > 3 ? `<div style="font-size:11px;opacity:.7">+${events.length - 3} more</div>` : "");
+        }
+
+        function unknownModal() {
+          let modal = document.getElementById("unknownModal");
+          if (modal) return modal;
+          modal = document.createElement("div");
+          modal.id = "unknownModal";
+          modal.style.cssText = "position:fixed;inset:0;z-index:2000;background:rgba(10,20,30,.45);display:none;align-items:flex-start;justify-content:center;padding:24px 12px;overflow:auto";
+          modal.innerHTML = '<div id="unknownBody" style="background:var(--card-bg,#fff);color:inherit;max-width:860px;width:100%;border-radius:12px;padding:16px;box-shadow:0 10px 40px rgba(0,0,0,.3);font-size:13px"></div>';
+          modal.addEventListener("click", (event) => { if (event.target === modal) closeUnknown(); });
+          document.body.appendChild(modal);
+          return modal;
+        }
+        function closeUnknown() {
+          unknownOpen = null;
+          unknownModal().style.display = "none";
+        }
+
+        function renderUnknownRules() {
+          const list = document.getElementById("unknownRulesList");
+          if (!list) return;
+          list.innerHTML = unknownRules.length ? unknownRules.map((rule) => `
+            <div style="display:flex;gap:6px;align-items:center;margin:3px 0;flex-wrap:wrap">
+              <span style="opacity:${rule.enabled === false ? ".5" : "1"}">${rule.scope === "page" ? "Page" : "Popup"} containing "<b>${esc(rule.match.slice(0, 60))}</b>" → ${rule.action.type === "click" ? `click "${esc(rule.action.text)}"` : rule.action.type === "escape" ? "press Escape" : "ignore"}${rule.label ? ` (${esc(rule.label)})` : ""}</span>
+              <button type="button" class="btn xs" data-rule-toggle="${esc(rule.id)}">${rule.enabled === false ? "Enable" : "Disable"}</button>
+              <button type="button" class="btn xs" data-rule-delete="${esc(rule.id)}">Delete</button>
+            </div>`).join("") : '<div style="opacity:.7">No taught rules yet.</div>';
+        }
+
+        async function openUnknown(name, id) {
+          const a = accounts.get(name);
+          const event = (a?.unknownEvents || []).find((item) => item.id === id);
+          if (!event) return toast("That event is no longer listed.", "info", 2500);
+          unknownOpen = { name, id };
+          const modal = unknownModal();
+          const base = `/api/accounts/${encodeURIComponent(name)}/unknown/${encodeURIComponent(id)}`;
+          const identity = event.detectedAs || {};
+          const signals = identity.signals || {};
+          const pageButtons = (event.buttons || []).filter((button) => !button.disabled);
+          const popupButtons = (event.popups || []).flatMap((popup) => popup.buttons || []);
+          const allButtons = [...new Set([...popupButtons, ...pageButtons.map((button) => button.text)])].filter(Boolean);
+          const suggestedMatch = (event.popups?.[0]?.text || event.headings?.[0] || event.messages?.[0] || event.pageTitle || "").slice(0, 60);
+          const row = (label, value) => value ? `<div style="margin:2px 0"><b>${label}:</b> ${value}</div>` : "";
+          const list = (items) => items && items.length ? `<ul style="margin:4px 0 8px 18px;padding:0">${items.map((item) => `<li>${item}</li>`).join("")}</ul>` : '<div style="opacity:.6;margin:2px 0 8px">none</div>';
+          $("#unknownBody").innerHTML = `
+            <div style="display:flex;justify-content:space-between;gap:10px;align-items:center">
+              <h3 style="margin:0">⚠ ${esc(KIND_LABEL[event.kind] || event.kind)} — ${esc(name)}</h3>
+              <button type="button" class="btn sm" id="unknownClose">Close</button>
+            </div>
+            <div style="margin:8px 0 10px">${esc(event.title)}${event.detail ? ` — ${esc(event.detail)}` : ""}</div>
+            ${row("Time", esc(new Date(event.time).toLocaleString()))}
+            ${row("Address", `<code>${esc(event.path || "/")}</code>`)}
+            ${row("Page title", esc(event.pageTitle))}
+            ${row("Recognised as", `${esc(identity.key || "unknown")} (${esc(identity.confidence || "—")})${identity.note ? ` — ${esc(identity.note)}` : ""}`)}
+            ${row("Signals", esc(`address: ${signals.url || "—"} · content: ${signals.content || "—"} · last portal call: ${signals.api || "—"} · page before: ${signals.previous || "—"}`))}
+            <div style="margin-top:10px"><b>What came before</b></div>
+            ${list((event.after || []).map((step) => `${fmtTime(step.at)} — ${esc(step.state)}${step.key ? ` (${esc(step.key)})` : ""}: ${esc(step.label)}`))}
+            <div><b>Last portal calls</b></div>
+            ${list((event.apiCalls || []).map((call) => `${fmtTime(call.at)} — ${esc(call.method)} ${esc(call.path)} → ${esc(String(call.status))}`))}
+            <div><b>Popups</b></div>
+            ${list((event.popups || []).map((popup) => `"${esc(popup.text.slice(0, 200))}"${popup.buttons?.length ? ` — buttons: ${popup.buttons.map(esc).join(", ")}` : ""}`))}
+            <div><b>Messages</b></div>
+            ${list((event.messages || []).map((text) => esc(text)))}
+            <div><b>Headings</b></div>
+            ${list((event.headings || []).map((text) => esc(typeof text === "string" ? text : text.text || "")))}
+            <div><b>Buttons on the page</b> (click one here; payment, logout and delete stay manual)</div>
+            <div style="display:flex;flex-wrap:wrap;gap:6px;margin:4px 0 10px">${allButtons.length ? allButtons.map((text) => `<button type="button" class="btn xs" data-unknown-click="${esc(text)}">${esc(text)}</button>`).join("") : '<span style="opacity:.6">none</span>'}</div>
+            <div><b>Fields</b></div>
+            ${list((event.fields || []).map((text) => esc(text)))}
+            <div style="display:flex;flex-wrap:wrap;gap:6px;margin:10px 0">
+              <button type="button" class="btn sm" data-unknown-act="escape">Close popup (Escape)</button>
+              <button type="button" class="btn sm" data-unknown-act="back">Back</button>
+              <button type="button" class="btn sm" data-unknown-act="home">Portal home</button>
+              <button type="button" class="btn sm" data-unknown-act="resume">Resume booking</button>
+              <button type="button" class="btn sm" data-unknown-act="peek">Live Peek</button>
+              ${event.hasHtml ? `<a class="btn sm" href="${base}/html" target="_blank" rel="noopener">Open HTML</a>` : ""}
+              <button type="button" class="btn sm" data-unknown-act="dismiss">Dismiss</button>
+            </div>
+            ${event.hasScreenshot ? `<div style="margin:6px 0 12px"><img src="${base}/screenshot" alt="Screenshot when it happened" style="max-width:100%;border:1px solid #c9d3dc;border-radius:8px"></div>` : ""}
+            <div style="border-top:1px solid #e3e8ee;padding-top:10px;margin-top:6px">
+              <b>Teach a rule</b> — next time this appears, the account does it by itself.
+              <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:8px;margin-top:6px">
+                <label>Text to recognise<input type="text" id="teachMatch" value="${esc(suggestedMatch)}" style="width:100%"></label>
+                <label>Where<select id="teachScope" style="width:100%"><option value="popup">In a popup</option><option value="page">On the page</option></select></label>
+                <label>Then<select id="teachAction" style="width:100%"><option value="click">Click a button</option><option value="escape">Press Escape</option><option value="ignore">Ignore (stop reporting)</option></select></label>
+                <label>Button<select id="teachButton" style="width:100%">${allButtons.map((text) => `<option>${esc(text)}</option>`).join("")}</select></label>
+                <label>Name (optional)<input type="text" id="teachLabel" style="width:100%"></label>
+              </div>
+              <button type="button" class="btn sm primary" id="teachSave" style="margin-top:8px">Save rule</button>
+              <div style="margin-top:10px"><b>Taught rules</b></div>
+              <div id="unknownRulesList"></div>
+            </div>`;
+          modal.style.display = "flex";
+          $("#unknownClose").onclick = closeUnknown;
+          try {
+            unknownRules = (await api("GET", "/api/rules")).rules || [];
+          } catch {}
+          renderUnknownRules();
+        }
+
+        async function unknownInteraction(name, body, done) {
+          try {
+            await api("POST", `/api/accounts/${encodeURIComponent(name)}/interaction`, body);
+            toast(done, "ok", 2500);
+          } catch (error) {
+            toast(error.message, "err", 4000);
+          }
+        }
+
+        document.addEventListener("click", async (event) => {
+          const target = event.target.closest?.("[data-unknown-open], [data-unknown-dismiss], [data-unknown-click], [data-unknown-act], [data-rule-toggle], [data-rule-delete], #teachSave");
+          if (!target) return;
+          if (target.dataset.unknownOpen) {
+            const [name, id] = target.dataset.unknownOpen.split("|");
+            return openUnknown(name, id);
+          }
+          if (target.dataset.unknownDismiss) {
+            const [name, id] = target.dataset.unknownDismiss.split("|");
+            await api("POST", `/api/accounts/${encodeURIComponent(name)}/unknown/${encodeURIComponent(id)}/dismiss`, {}).catch(() => {});
+            return;
+          }
+          if (target.dataset.ruleToggle || target.dataset.ruleDelete) {
+            const id = target.dataset.ruleToggle || target.dataset.ruleDelete;
+            try {
+              unknownRules = (await api("POST", `/api/rules/${encodeURIComponent(id)}/${target.dataset.ruleToggle ? "toggle" : "delete"}`, {})).rules || [];
+              renderUnknownRules();
+            } catch (error) {
+              toast(error.message, "err", 3000);
+            }
+            return;
+          }
+          if (!unknownOpen) return;
+          const { name, id } = unknownOpen;
+          if (target.dataset.unknownClick) {
+            return unknownInteraction(name, { action: "click-text", text: target.dataset.unknownClick }, `Clicked "${target.dataset.unknownClick}".`);
+          }
+          if (target.id === "teachSave") {
+            const type = $("#teachAction").value;
+            try {
+              unknownRules = (await api("POST", "/api/rules", {
+                match: $("#teachMatch").value,
+                scope: $("#teachScope").value,
+                action: type === "click" ? { type, text: $("#teachButton").value } : { type },
+                label: $("#teachLabel").value,
+              })).rules || [];
+              renderUnknownRules();
+              toast("Rule saved. Every account uses it from now on.", "ok", 3500);
+            } catch (error) {
+              toast(error.message, "err", 4500);
+            }
+            return;
+          }
+          const act = target.dataset.unknownAct;
+          if (act === "escape") return unknownInteraction(name, { action: "key", key: "Escape" }, "Pressed Escape.");
+          if (act === "back") return unknownInteraction(name, { action: "back" }, "Went back one page.");
+          if (act === "home") return unknownInteraction(name, { action: "home" }, "Opening the portal home…");
+          if (act === "resume") {
+            try {
+              await api("POST", `/api/accounts/${encodeURIComponent(name)}/resume`, {});
+              toast("Resuming the booking from the current page.", "ok", 3000);
+            } catch (error) {
+              toast(error.message, "err", 3500);
+            }
+            return;
+          }
+          if (act === "peek") {
+            closeUnknown();
+            return openPeekModal(name);
+          }
+          if (act === "dismiss") {
+            await api("POST", `/api/accounts/${encodeURIComponent(name)}/unknown/${encodeURIComponent(id)}/dismiss`, {}).catch(() => {});
+            closeUnknown();
+          }
+        });
+
+        // ---------- Problems: accounts that need a restart ----------
+        // An account that hit a problem it does not fix by itself (time ran
+        // out, logged out, stuck after its tries) waits here. Restarting signs
+        // in again, which uses one of the day's 3 OTPs, so it is the operator's
+        // choice.
+        function renderProblemNotice() {
+          const notice = $("#problemNotice");
+          if (!notice) return;
+          const list = [...accounts.values()].filter((a) => a.problem);
+          if (!list.length) {
+            notice.className = "notice";
+            notice.innerHTML = "";
+            return;
+          }
+          notice.className = "notice show";
+          notice.innerHTML = `
+            <div style="font-weight:700;margin-bottom:4px">⚠ ${list.length} account${list.length === 1 ? " needs" : "s need"} to sign in again. ${list.length === 1 ? "It is" : "They are"} paused (no new OTP is used until you press the button):</div>
+            ${list.map((a) => `<div>• <b>${esc(a.name)}</b> — ${esc(a.problem.reason)}${a.problem.page ? ` (on ${esc(a.problem.page)})` : ""} · ${fmtTime(a.problem.at)}</div>`).join("")}
+            <div style="margin:6px 0 2px;font-size:12px">Each sign-in uses one OTP (3 a day). Press the button when the portal is working again.</div>
+            <div style="display:flex;gap:6px;margin-top:6px;flex-wrap:wrap">
+              <button type="button" class="btn sm primary" id="restartProblemsBtn">Sign in again (${list.length})</button>
+              <button type="button" class="btn sm" id="dismissProblemsBtn">Dismiss</button>
+            </div>`;
+          $("#restartProblemsBtn").onclick = async () => {
+            if (!window.confirm(`Sign in again: ${list.map((a) => a.name).join(", ")}? Each one uses one OTP.`)) return;
+            try {
+              const result = await api("POST", "/api/restart-problems", {});
+              toast(`Signing in again: ${(result.restarted || []).join(", ") || "none"}.`, "ok", 4000);
+            } catch (error) {
+              toast(error.message, "err", 4000);
+            }
+          };
+          $("#dismissProblemsBtn").onclick = async () => {
+            await api("POST", "/api/dismiss-problems", {}).catch(() => {});
+          };
+        }
+
         // ---------- Situation line ----------
         // What the account's browser is doing right now, reported by the
         // account every 3 seconds (src/situation.js). A slow portal shows as
@@ -6320,6 +6574,9 @@
           } else if (s.state === "loading") {
             text = `⏳ ${s.label} (portal is slow; waiting)${forTime}`;
             color = "#1f5fa8";
+          } else if (s.state === "uncertain") {
+            text = `🟣 ${s.label}${forTime} (waiting; not acting on an unclear page)`;
+            color = "#6a3fb5";
           } else if (s.state === "captcha") {
             text = `🟠 ${s.label}${forTime}`;
             color = "#9a5b00";
@@ -6335,6 +6592,16 @@
           } else {
             text = `🟢 On: ${s.label}${forTime}`;
             color = "#1d7a3a";
+          }
+          // Booking time: 15 minutes from the successful OTP.
+          if (s.window && s.window.startedAt) {
+            const leftMs = s.window.limitMs - (Date.now() - s.window.startedAt);
+            text += leftMs > 0 ? ` · ⏱ ${situationSeconds(leftMs)} left` : " · ⏱ booking time over";
+            if (leftMs < 3 * 60_000) color = "#b3261e";
+          }
+          if (a.problem) {
+            text = `⛔ ${a.problem.reason}${a.problem.page ? ` (on ${a.problem.page})` : ""}. Paused: press "Sign in again" above when ready. — ${text}`;
+            color = "#b3261e";
           }
           line.hidden = false;
           line.textContent = text;

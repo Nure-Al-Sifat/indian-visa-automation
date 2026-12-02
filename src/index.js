@@ -16,7 +16,19 @@ async function reloadBookingCode() {
 }
 import { log } from "./logger.js";
 import { CREDENTIALS_PATH, DATA_DIR, DOC_ROOT, SESSIONS_ROOT, USER_DATA_ROOT } from "./data-paths.js";
-import { captureErrorSnapshot, startPageJournal } from "./journal.js";
+import { captureErrorSnapshot, recordPage, startPageJournal } from "./journal.js";
+import {
+  BLOCKED_BUTTON_PATTERN,
+  UnknownTracker,
+  apiKey,
+  contentKeyInPage,
+  createRuleReader,
+  findMatchingRule,
+  identifyPage,
+  popupsInPage,
+} from "./unknown-events.js";
+import { LOGS_ROOT, DATA_DIR as RULES_DIR } from "./data-paths.js";
+import { mkdir as makeDir, writeFile as saveFile } from "node:fs/promises";
 import { detectServerTrouble, gotoWithRecovery } from "./resilience.js";
 import { parseAccounts, planAccountRuns, safeAccountName } from "./accounts.js";
 import { checkRoute, decideOnFailure, describeProxy, resolveProxy, toPlaywrightProxy } from "./proxy.js";
@@ -483,10 +495,12 @@ function startPortalWatcher(
             "Sign-in completed in the browser; continuing the booking.",
           );
         if (sessionExpired) {
+          // Each sign-in uses one of the day's 3 OTPs, so the account is not
+          // signed in again by itself: the panel asks the operator.
           previous.lastRelogin = Date.now();
-          log.warn(
-            "The portal logged out (session expired). Signing in again and continuing from the saved step.",
-          );
+          log.error("The portal logged this account out. It is not signed in again automatically (each sign-in uses an OTP); restart it from the panel.");
+          sendToPanel({ type: "problem", reason: "The portal logged this account out", page: current.label });
+          return;
         }
         onEnterBookingPage(page, current);
       }
@@ -815,6 +829,157 @@ async function main() {
   // the panel every 3 seconds and used by the auto-resume below.
   const network = createNetworkTracker(context);
   const blankSince = new Map();
+  const situationHistory = []; // what came before, for unknown-event reports
+  // The portal allows 15 minutes from a successful OTP to finish the booking.
+  const BOOKING_WINDOW_MS = Math.max(5, Number(process.env.IVAC_BOOKING_WINDOW_MINUTES || 15)) * 60_000;
+  const LOGGED_IN_PAGES = new Set(["dashboard", "booking-guide", "webfile", "mission", "waiting", "time-slot", "declaration"]);
+  const bookingWindow = { startedAt: null, finished: false, expiredReported: false, sawSignIn: false };
+  let problemReported = null;
+  const reportProblem = (reason, pageLabel) => {
+    if (problemReported === reason) return;
+    problemReported = reason;
+    log.error(`Problem: ${reason}${pageLabel ? ` (on ${pageLabel})` : ""}. Not signing in again by itself; the panel asks whether to restart this account.`);
+    sendToPanel({ type: "problem", reason, page: pageLabel || "" });
+  };
+  const trackBookingWindow = (situation) => {
+    const key = situation.key;
+    if (key === "login" || key === "otp") bookingWindow.sawSignIn = true;
+    if (key === "payment" || key === "confirmed") {
+      bookingWindow.finished = true;
+      return;
+    }
+    // The dashboard also shows before sign-in, so it starts the clock only
+    // after a sign-in was seen; a restored login starts it on the first
+    // booking page.
+    const loggedInNow = key === "dashboard" ? bookingWindow.sawSignIn : LOGGED_IN_PAGES.has(key);
+    if (bookingWindow.startedAt === null && !bookingWindow.finished && loggedInNow && situation.state === "ready") {
+      // Right after the OTP (or the first booking page of a restored login).
+      bookingWindow.startedAt = Date.now();
+      log.info(`Booking time started: ${Math.round(BOOKING_WINDOW_MS / 60_000)} minutes to finish (from the successful sign-in).`);
+    }
+    if (bookingWindow.startedAt !== null && !bookingWindow.finished && !bookingWindow.expiredReported && Date.now() - bookingWindow.startedAt > BOOKING_WINDOW_MS) {
+      bookingWindow.expiredReported = true;
+      reportProblem(`The ${Math.round(BOOKING_WINDOW_MS / 60_000)}-minute booking time ran out before payment`, situation.label);
+    }
+  };
+  const windowInfo = () => (bookingWindow.startedAt !== null && !bookingWindow.finished
+    ? { startedAt: bookingWindow.startedAt, limitMs: BOOKING_WINDOW_MS }
+    : null);
+  let lastSurePage = null;
+  let flowRunning = false;
+  const withinCheckLimit = (promise) => Promise.race([
+    Promise.resolve(promise).catch(() => null),
+    new Promise((resolve) => setTimeout(() => resolve(null), 4_000)),
+  ]);
+
+  // Unknown pages / popups / messages: reported to the panel with the page's
+  // structure, HTML, a screenshot and what came before, so the operator can
+  // act from there. Rules taught from the panel handle known-to-them popups.
+  const unknownTracker = new UnknownTracker();
+  const readRules = createRuleReader(path.join(RULES_DIR, "custom-rules.json"));
+  const ruleLastUsed = new Map();
+  const unknownDir = path.join(LOGS_ROOT, safeAccountName(ACTIVE_USER || "default"), "unknown");
+  const clickVisibleButton = async (scope, label) => {
+    const wanted = String(label || "").trim().toLowerCase();
+    if (!wanted || BLOCKED_BUTTON_PATTERN.test(wanted)) return false;
+    const candidates = scope.locator('button, a, [role="button"]');
+    const count = await candidates.count().catch(() => 0);
+    for (let index = 0; index < count; index += 1) {
+      const candidate = candidates.nth(index);
+      const textNow = ((await candidate.innerText().catch(() => "")) || (await candidate.getAttribute("aria-label").catch(() => "")) || "").replace(/\s+/g, " ").trim().toLowerCase();
+      if (textNow === wanted && await candidate.isVisible().catch(() => false)) {
+        await candidate.click({ timeout: 5_000 });
+        return true;
+      }
+    }
+    return false;
+  };
+  const applyTaughtRule = async (target, popups, situation) => {
+    const rules = await readRules();
+    if (!rules.length) return { ignored: [] };
+    const pageText = situation.state === "ready" && !flowRunning
+      ? await withinCheckLimit(target.evaluate(() => (document.body?.innerText || "").replace(/\s+/g, " ").slice(0, 5000)))
+      : "";
+    const ignored = rules.filter((rule) => rule.enabled !== false && rule.action?.type === "ignore").map((rule) => rule.match.toLowerCase());
+    const match = findMatchingRule(rules.filter((rule) => rule.action?.type !== "ignore"), { popups, pageText: pageText || "" });
+    if (!match) return { ignored };
+    // Page rules only act while the booking flow is not running.
+    if (match.rule.scope === "page" && flowRunning) return { ignored };
+    if (Date.now() - (ruleLastUsed.get(match.rule.id) || 0) < 15_000) return { ignored };
+    ruleLastUsed.set(match.rule.id, Date.now());
+    const name = match.rule.label || match.rule.match.slice(0, 40);
+    try {
+      if (match.rule.action.type === "escape") {
+        await target.keyboard.press("Escape");
+        log.info(`Taught rule "${name}": pressed Escape.`);
+      } else if (match.rule.action.type === "click") {
+        const scope = match.popup ? target.locator('[role="dialog"], [aria-modal="true"], .modal, [class*="modal" i]').filter({ hasText: match.popup.text.slice(0, 40) }).first() : target;
+        const done = await clickVisibleButton(scope, match.rule.action.text) || await clickVisibleButton(target, match.rule.action.text);
+        log.info(done ? `Taught rule "${name}": clicked "${match.rule.action.text}".` : `Taught rule "${name}": the button "${match.rule.action.text}" was not found.`);
+      }
+    } catch (error) {
+      log.warn(`Taught rule "${name}" could not run: ${error.message.split("\n")[0]}`);
+    }
+    return { ignored };
+  };
+  const reportUnknown = async (target, event, situation, popups, messages) => {
+    const id = `${new Date().toISOString().replace(/[:.]/g, "-")}-${Math.random().toString(36).slice(2, 6)}`;
+    const entry = await withinCheckLimit(recordPage(target, { reason: "unknown", includeHtml: true }));
+    let pathName = "";
+    try {
+      pathName = new URL(target.url()).pathname;
+    } catch {}
+    const summary = {
+      id,
+      time: Date.now(),
+      kind: event.kind,
+      title: event.title,
+      detail: event.detail,
+      path: pathName,
+      pageTitle: entry?.title || "",
+      detectedAs: situation.identity ? { ...situation.identity } : { key: situation.key || "unknown" },
+      headings: entry?.headings || [],
+      buttons: (entry?.buttons || []).filter((button) => button.visible !== false).map((button) => ({ text: button.text, disabled: Boolean(button.disabled) })).filter((button) => button.text).slice(0, 25),
+      fields: (entry?.fields || []).map((field) => field.label || field.name || field.placeholder || field.type).filter(Boolean).slice(0, 20),
+      popups,
+      messages,
+      after: situationHistory.slice(-6),
+      apiCalls: network.recentCalls().slice(-6),
+      hasHtml: Boolean(entry?.html),
+      hasScreenshot: false,
+    };
+    try {
+      await makeDir(unknownDir, { recursive: true });
+      if (entry?.html) await saveFile(path.join(unknownDir, `${id}.html`), entry.html, "utf8");
+      const shot = await withinCheckLimit(target.screenshot({ type: "jpeg", quality: 60, timeout: 8_000 }));
+      if (shot) {
+        await saveFile(path.join(unknownDir, `${id}.jpg`), shot);
+        summary.hasScreenshot = true;
+      }
+      await saveFile(path.join(unknownDir, `${id}.json`), JSON.stringify(summary, null, 2), "utf8");
+    } catch (error) {
+      log.warn(`Could not save the unknown-event details: ${error.message}`);
+    }
+    log.warn(`Unknown ${event.kind.replace("unknown-", "")}: ${event.title}. Details and actions are on the panel.`);
+    sendToPanel({ type: "unknown-event", event: summary });
+  };
+  const watchForUnknown = async (target, situation) => {
+    if (!target || target.isClosed() || ["loading", "closed", "stalled"].includes(situation.state)) return;
+    const found = await withinCheckLimit(target.evaluate(popupsInPage));
+    if (!found) return;
+    const { ignored } = await applyTaughtRule(target, found.popups, situation);
+    const notIgnored = (text) => !ignored.some((match) => text.toLowerCase().includes(match));
+    const popups = found.popups.filter((popup) => notIgnored(popup.text));
+    const messages = found.messages.filter(notIgnored);
+    const events = unknownTracker.check({
+      identity: situation.identity,
+      ready: situation.state === "ready" || situation.state === "uncertain",
+      popups,
+      messages,
+      path: (() => { try { return new URL(target.url()).pathname; } catch { return ""; } })(),
+    });
+    for (const event of events) await reportUnknown(target, event, situation, popups, messages);
+  };
   let latestSituation = null;
   let healStatus = null;
   let situationKey = "";
@@ -835,13 +1000,35 @@ async function main() {
       } else {
         blankSince.delete(target);
       }
+      // Cross-check which page this is (address, content, last portal call,
+      // the page before). A disagreement is "uncertain": never acted on.
+      if (situation.state === "ready") {
+        const content = await withinCheckLimit(target.evaluate(contentKeyInPage));
+        const identity = identifyPage({
+          detected: situation.key,
+          url: target.url(),
+          content: typeof content === "string" ? content : null,
+          api: apiKey(network.recentCalls()),
+          previous: lastSurePage,
+        });
+        situation.identity = identity;
+        if (identity.confidence === "high") lastSurePage = identity.key;
+        if (identity.confidence === "conflict") {
+          situation.state = "uncertain";
+          situation.label = `Page unclear: ${identity.note}`;
+        }
+      }
       const key = `${situation.state}|${situation.key || ""}|${situation.label}`;
       if (key !== situationKey) {
         situationKey = key;
         situationSince = Date.now();
+        situationHistory.push({ at: situationSince, state: situation.state, key: situation.key || null, label: situation.label });
+        if (situationHistory.length > 12) situationHistory.shift();
       }
+      trackBookingWindow(situation);
       latestSituation = { ...situation, since: situationSince };
-      sendToPanel({ type: "situation", ...latestSituation, heal: healStatus });
+      sendToPanel({ type: "situation", ...latestSituation, heal: healStatus, window: windowInfo() });
+      await watchForUnknown(target, situation);
     } catch {
       // A check that fails (page closing, navigation) is simply retried.
     } finally {
@@ -988,6 +1175,29 @@ async function main() {
       }
       await target.mouse.click(pointX, pointY);
       return { action, x: pointX, y: pointY };
+    }
+
+    // From an unknown-event card: press a visible button by its text (never
+    // payment, logout or delete buttons), go back, or open the portal home.
+    if (action === "click-text") {
+      const label = String(text ?? "").trim();
+      if (!label) throw new Error("No button text given.");
+      if (BLOCKED_BUTTON_PATTERN.test(label)) throw new Error(`"${label}" stays manual (payment, logout and delete buttons).`);
+      const dialogs = target.locator('[role="dialog"], [aria-modal="true"], .modal, [class*="modal" i]');
+      const inDialog = (await dialogs.count().catch(() => 0)) > 0 && await clickVisibleButton(dialogs.first(), label);
+      if (!inDialog && !await clickVisibleButton(target, label)) throw new Error(`No visible button "${label}" on the page now.`);
+      log.info(`Clicked "${label}" from the control panel.`);
+      return { action, text: label };
+    }
+    if (action === "back") {
+      await target.goBack({ waitUntil: "commit", timeout: 120_000 }).catch(() => {});
+      log.info("Went back one page from the control panel.");
+      return { action };
+    }
+    if (action === "home") {
+      await target.goto(PORTAL_URL, { waitUntil: "commit", timeout: 120_000 }).catch(() => {});
+      log.info("Opened the portal home from the control panel.");
+      return { action };
     }
 
     if (action === "type") {
@@ -1149,7 +1359,9 @@ async function main() {
       if (page.isClosed() || stopController.signal.aborted) return;
     }
 
+    flowRunning = true;
     await runFlowSafely(page, prompts, credentials);
+    flowRunning = false;
 
     // When the browser later lands on a booking page (for example the user
     // opens /appointment/time-slot), cancel the menu prompt and resume there.
@@ -1169,17 +1381,31 @@ async function main() {
     // payment page; it waits longer after each try and gives up after 5 tries
     // in 10 minutes (sign-in at most twice), then says so on the panel.
     const autoResume = new AutoResume();
+    let healBusy = false;
     const startHealer = () => {
       autoResume.reset();
-      const timer = setInterval(() => {
+      const timer = setInterval(async () => {
         if (resumeRequest || !latestSituation) return;
         const situation = latestSituation;
+        if (bookingWindow.expiredReported || healBusy) return;
         const decision = autoResume.decide(situation);
         healStatus = decision.status;
         if (decision.action === "limit" && decision.first) {
           log.error(`Auto-resume stopped: the booking could not get past "${situation.label}" after several tries in 10 minutes. Check the browser (Live Peek) and press Resume.`);
+          reportProblem(`The booking could not get past "${situation.label}"`, situation.label);
         }
         if (decision.action !== "resume") return;
+        // From the dashboard the flow would sign in if the login is gone:
+        // that uses an OTP, so check first and ask the operator instead.
+        if (situation.key === "dashboard") {
+          healBusy = true;
+          const loggedIn = await booking.isAlreadyLoggedIn(currentPage()).catch(() => false);
+          healBusy = false;
+          if (!loggedIn) {
+            reportProblem("The account is no longer signed in", situation.label);
+            return;
+          }
+        }
         log.warn(`Auto-resume (try ${decision.attempt} of ${autoResume.limit}): the booking had stopped while "${situation.label}" is loaded and idle for ${Math.round(decision.delay / 1000)}s; continuing from this page.`);
         const target = currentPage();
         resumeRequest = { page: target, current: { key: situation.key || "unknown", label: situation.label } };
@@ -1264,7 +1490,9 @@ async function main() {
         log.info(
           `${current.label} is open; continuing the booking from this page.`,
         );
+        flowRunning = true;
         await runFlowSafely(targetPage, prompts, credentials);
+        flowRunning = false;
         resumeRequest = null;
         await watch();
         continue;

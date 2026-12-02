@@ -3,7 +3,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { getPortalIssues, getPortalStep } from "./assistant.js";
 import { log } from "./logger.js";
-import { OTP_REJECTED_PATTERN, OTP_SENT_PATTERN, detectServerTrouble, gotoWithRecovery, waitOutServerTrouble } from "./resilience.js";
+import { OTP_REJECTED_PATTERN, OTP_SENT_PATTERN, detectServerTrouble, gotoWithRecovery, portalQuietFor, waitOutServerTrouble } from "./resilience.js";
 import { safeAccountName } from "./accounts.js";
 import { sendToPanel } from "./panel-bridge.js";
 import { DATA_DIR, DOC_ROOT, LOGS_ROOT as DATA_LOGS_ROOT } from "./data-paths.js";
@@ -426,7 +426,9 @@ async function waitForPortalStep(page, label, candidates, timeout = 60_000) {
         loadingSince = now;
         log.waiting(`The portal is still loading ("${visibleText.match(/loading[^.…]*[.…]*/i)?.[0] || "Loading"}") while waiting for ${label}; the server is slow, so the helper keeps waiting.`);
       }
-      if (!reloadedWhileLoading && now - loadingSince >= PORTAL_LOADING_RELOAD_AFTER_MS) {
+      // Reload only if the portal has also gone quiet for a minute: while
+      // its request is still running, a reload would throw it away.
+      if (!reloadedWhileLoading && now - loadingSince >= PORTAL_LOADING_RELOAD_AFTER_MS && portalQuietFor(page) >= 60_000) {
         reloadedWhileLoading = true;
         log.warn(`Still loading after ${Math.round((now - loadingSince) / 1000)}s; reloading the page once.`);
         await page.reload({ waitUntil: "domcontentloaded", timeout: 60_000 }).catch(() => {});

@@ -20,6 +20,7 @@ import { SmsTokens, extractOtp, latestUnusedOtp, maskOtp, normalizeBdNumber, ope
 import { createSmsHandler, createSmsReceiver, isSmsPath, lanAddresses } from "./sms-receiver.js";
 import { BrowserPool, cleanAccountSession, discoverExtensionsSync } from "./browser-pool.js";
 import { CircuitBreaker } from "./circuit-breaker.js";
+import { BLOCKED_BUTTON_PATTERN, validateRule } from "./unknown-events.js";
 import { CREDENTIALS_PATH, DATA_DIR, DOC_ROOT, LOGS_ROOT, SESSIONS_ROOT, USER_DATA_ROOT, DATA_DIR_FROM_ENV, carryOverIntoDataDir, storageInfo } from "./data-paths.js";
 import { SessionLogger } from "./session-logger.js";
 import {
@@ -290,6 +291,23 @@ async function readCredentialsJson() {
   }
 }
 
+// Rules taught from the panel (read by every account; see src/unknown-events.js).
+const RULES_PATH = path.join(DATA_DIR, "custom-rules.json");
+async function readRules() {
+  try {
+    const json = JSON.parse(await readFile(RULES_PATH, "utf8"));
+    return Array.isArray(json.rules) ? json.rules : [];
+  } catch {
+    return [];
+  }
+}
+async function writeRules(rules) {
+  await mkdir(DATA_DIR, { recursive: true });
+  const temp = `${RULES_PATH}.tmp`;
+  await writeFile(temp, `${JSON.stringify({ rules }, null, 2)}\n`, "utf8");
+  await rename(temp, RULES_PATH);
+}
+
 async function writeCredentialsJson(json) {
   const temp = `${CREDENTIALS_PATH}.tmp`;
   await writeFile(temp, `${JSON.stringify(json, null, 2)}\n`, "utf8");
@@ -476,6 +494,20 @@ function handleRunnerMessage(runner, message) {
         detail: `${message.method || "GET"} ${message.path || "/"}`,
       });
       break;
+    case "problem":
+      // The account hit a problem it does not fix by itself (a new sign-in
+      // would use an OTP); the panel lists it and offers a restart.
+      runner.problem = { reason: String(message.reason || "Problem"), page: String(message.page || ""), at: Date.now() };
+      broadcast({ type: "problem", name: runner.name, problem: runner.problem });
+      broadcastSystemStatus();
+      break;
+    case "unknown-event":
+      // An unknown page / popup / message, with details (see src/unknown-events.js).
+      if (message.event && typeof message.event === "object") {
+        runner.unknownEvents = [message.event, ...(runner.unknownEvents || []).filter((event) => event.id !== message.event.id)].slice(0, 20);
+        broadcast({ type: "unknown-event", name: runner.name, event: message.event });
+      }
+      break;
     case "situation":
       // What the account's browser is doing right now (see src/situation.js).
       runner.situation = {
@@ -485,6 +517,7 @@ function handleRunnerMessage(runner, message) {
         detail: message.detail || "",
         since: message.since || Date.now(),
         heal: message.heal || null,
+        window: message.window || null,
         receivedAt: Date.now(),
       };
       break;
@@ -557,6 +590,7 @@ async function launchRunnerProcess(name) {
   runner.proxy = null;
   runner.captcha = null;
   runner.situation = null;
+  runner.problem = null;
 
   const runRole = getAccountRole(name);
   const usePool = settings.poolMode && !CUSTOM_RUNNER && !settings.extensionsEnabled;
@@ -644,6 +678,13 @@ async function launchRunnerProcess(name) {
       runner.state = code === 0 || code === null ? "stopped" : "error";
     }
     addLog(runner, code ? "error" : "info", code ? `The booking process ended with code ${code}.` : "The booking process ended.");
+    if (runner.restartAfterExit) {
+      runner.restartAfterExit = false;
+      setTimeout(() => {
+        addLog(runner, "info", "Restarting from the panel (Restart problem accounts).");
+        startRunner(runner.name);
+      }, 1_500);
+    }
     sessionLogger.endSession(name, { state: runner.state, exitCode: code, pages: runner.pages });
     scheduleAccountBroadcast(name);
     broadcastSystemStatus();
@@ -1002,6 +1043,8 @@ async function accountView(name, { includeLogs = false } = {}) {
     proxyRun: runner.proxy || null,
     captcha: runner.child ? runner.captcha || null : null,
     situation: runner.child ? runner.situation || null : null,
+    unknownEvents: runner.unknownEvents || [],
+    problem: runner.problem || null,
     hasLogin: Boolean(login),
     docs: await listDocs(name),
     state: runner.state,
@@ -1559,6 +1602,9 @@ async function handle(req, res) {
     const limit = Math.max(1, Math.min(200, Number(url.searchParams.get("limit")) || 50));
     return sendJson(res, 200, { ok: true, sms: (await smsStore.recent({ account, limit })).map(smsView), status: smsStatus() });
   }
+  if (req.method === "GET" && url.pathname === "/api/rules") {
+    return sendJson(res, 200, { ok: true, rules: await readRules() });
+  }
   if (req.method === "GET" && parts[0] === "api" && parts[1] === "accounts" && parts[2] && parts[3] === "sessions") {
     const name = parts[2];
     return sendJson(res, 200, { ok: true, sessions: await sessionLogger.listSessions(name) });
@@ -1648,6 +1694,55 @@ async function handle(req, res) {
       dataRow,
     });
     return sendJson(res, result.ok ? 200 : 400, result);
+  }
+  // Restart every account that reported a problem (asked on the panel first:
+  // each restart signs in again and uses one OTP).
+  if (req.method === "POST" && url.pathname === "/api/restart-problems") {
+    const restarted = [];
+    for (const [name, runner] of runners) {
+      if (!runner.problem) continue;
+      runner.problem = null;
+      if (runner.child) {
+        runner.restartAfterExit = true;
+        stopRunner(name);
+      } else {
+        startRunner(name);
+      }
+      restarted.push(name);
+      scheduleAccountBroadcast(name);
+    }
+    broadcastSystemStatus();
+    return sendJson(res, 200, { ok: true, restarted });
+  }
+  if (req.method === "POST" && url.pathname === "/api/dismiss-problems") {
+    for (const [name, runner] of runners) {
+      if (runner.problem) {
+        runner.problem = null;
+        scheduleAccountBroadcast(name);
+      }
+    }
+    broadcastSystemStatus();
+    return sendJson(res, 200, { ok: true });
+  }
+  if (req.method === "POST" && url.pathname === "/api/rules") {
+    const body = await readJsonBody(req).catch(() => ({}));
+    const checked = validateRule(body);
+    if (checked.error) return sendJson(res, 400, { ok: false, error: checked.error });
+    const rules = await readRules();
+    rules.push({ id: `r${Date.now().toString(36)}${Math.random().toString(36).slice(2, 5)}`, createdAt: Date.now(), ...checked.rule });
+    await writeRules(rules);
+    broadcast({ type: "rules", rules });
+    return sendJson(res, 200, { ok: true, rules });
+  }
+  if (req.method === "POST" && parts[0] === "api" && parts[1] === "rules" && parts[2] && ["toggle", "delete"].includes(parts[3])) {
+    let rules = await readRules();
+    if (!rules.some((rule) => rule.id === parts[2])) return sendJson(res, 404, { ok: false, error: "Rule not found." });
+    rules = parts[3] === "delete"
+      ? rules.filter((rule) => rule.id !== parts[2])
+      : rules.map((rule) => (rule.id === parts[2] ? { ...rule, enabled: rule.enabled === false } : rule));
+    await writeRules(rules);
+    broadcast({ type: "rules", rules });
+    return sendJson(res, 200, { ok: true, rules });
   }
   if (req.method === "POST" && url.pathname === "/api/sms/tokens") {
     await ensureSmsStore();
@@ -1740,6 +1835,29 @@ async function handle(req, res) {
     const { named } = await loadNamedAccounts();
     if (!named[name]) return sendJson(res, 404, { ok: false, error: `${name} does not exist.` });
     const action = parts[3];
+    if (action === "unknown" && parts[4] && /^[\w-]{6,80}$/.test(parts[4])) {
+      const eventId = parts[4];
+      const base = path.join(LOGS_ROOT, safeAccountName(name), "unknown", eventId);
+      if (req.method === "GET" && parts[5] === "html") {
+        const html = await readFile(`${base}.html`, "utf8").catch(() => null);
+        if (html === null) return sendJson(res, 404, { ok: false, error: "No saved HTML for this event." });
+        // Shown as text so the saved page never runs in the panel.
+        res.writeHead(200, { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store", "content-disposition": `inline; filename="${eventId}.html.txt"` });
+        return res.end(html);
+      }
+      if (req.method === "GET" && parts[5] === "screenshot") {
+        const image = await readFile(`${base}.jpg`).catch(() => null);
+        if (!image) return sendJson(res, 404, { ok: false, error: "No screenshot for this event." });
+        res.writeHead(200, { "content-type": "image/jpeg", "cache-control": "no-store" });
+        return res.end(image);
+      }
+      if (req.method === "POST" && parts[5] === "dismiss") {
+        const runner = runnerFor(name);
+        runner.unknownEvents = (runner.unknownEvents || []).filter((event) => event.id !== eventId);
+        scheduleAccountBroadcast(name);
+        return sendJson(res, 200, { ok: true });
+      }
+    }
     if (req.method === "DELETE" && !action) return sendJson(res, 200, await removeAccount(name));
     if (req.method === "POST" && action === "start") {
       if ((await listDocs(name)).length === 0) return sendJson(res, 400, { ok: false, error: `${name} has no Webfile PDFs.` });
@@ -1784,6 +1902,13 @@ async function handle(req, res) {
         input = { action: "type", text };
       } else if (body.action === "key") {
         input = { action: "key", key: String(body.key || "") };
+      } else if (body.action === "click-text") {
+        const label = String(body.text ?? "").trim();
+        if (!label || label.length > 80) return sendJson(res, 400, { ok: false, error: "Give the button's text (1-80 characters)." });
+        if (BLOCKED_BUTTON_PATTERN.test(label)) return sendJson(res, 400, { ok: false, error: `"${label}" stays manual (payment, logout and delete buttons).` });
+        input = { action: "click-text", text: label };
+      } else if (body.action === "back" || body.action === "home") {
+        input = { action: body.action };
       } else {
         return sendJson(res, 400, { ok: false, error: "Unsupported manual browser action." });
       }

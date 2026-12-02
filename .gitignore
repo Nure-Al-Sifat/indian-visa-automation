@@ -9,3 +9,4 @@ panel-settings*.json
 .env
 sms/
 sms-tokens.json
+custom-rules.json

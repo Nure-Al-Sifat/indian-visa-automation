@@ -130,21 +130,11 @@ test("auto-resume skips payment, OTP waits longer each try and stops at the limi
   assert.equal(ar.decide(page()).action, "wait");
 });
 
-test("auto-resume signs in again at most twice in 10 minutes", () => {
+test("auto-resume never signs in again (each sign-in uses one of the day's 3 OTPs)", () => {
   const c = clock();
   const ar = new AutoResume({ now: c.now });
-  const login = () => ({ state: "ready", key: "login", label: "Sign in", since: c.now() });
-  const runUntilDecided = () => {
-    ar.reset();
-    let decision = ar.decide(login());
-    while (decision.action === "wait") {
-      c.advance(1_000);
-      decision = ar.decide(login());
-    }
-    return decision.action;
-  };
-  assert.equal(runUntilDecided(), "resume");
-  assert.equal(runUntilDecided(), "resume");
-  ar.reset();
-  assert.equal(ar.decide(login()).action, "limit");
+  for (let i = 0; i < 30; i += 1) {
+    assert.equal(ar.decide({ state: "ready", key: "login", label: "Sign in", since: 0 }).action, "none");
+    c.advance(10_000);
+  }
 });
