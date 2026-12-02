@@ -2002,7 +2002,90 @@ async function waitForApplicantCount(page, expectedCount, timeout = 60_000) {
   return null;
 }
 
-async function waitForApplicantSlotReady(page, applicantNumber, usedInputs, timeout = 35_000) {
+// Seen live (2 Dec 2026, ANKAN): after 35 seconds the Webfile was attached
+// although the upload page's Cloudflare check had not passed; the portal
+// silently dropped it and the next try came 75 seconds later. The check can
+// take longer than 35s under load, so wait for it (up to 3 minutes; the panel
+// shows the CAPTCHA alert and Done meanwhile) and never attach without it.
+const UPLOAD_SLOT_WAIT_MS = 3 * 60_000;
+
+// The portal's own answer to a Webfile upload (POST .../file/upload_file-v2,
+// seen live with HTTP 200, 409 "File already exists", 401 and 5xx).
+const UPLOAD_API_PATTERN = /\/file\/upload_file/i;
+const UPLOAD_SEND_WAIT_MS = 30_000;
+const UPLOAD_ANSWER_WAIT_MS = 3 * 60_000;
+const UPLOAD_SHOW_WAIT_MS = 3 * 60_000;
+
+function watchUploadApi(page) {
+  const state = { sentAt: null, status: null, failed: null };
+  const isUpload = (request) => request.method() === "POST" && UPLOAD_API_PATTERN.test(request.url());
+  const onRequest = (request) => {
+    if (isUpload(request) && state.sentAt === null) state.sentAt = Date.now();
+  };
+  const onResponse = (response) => {
+    if (isUpload(response.request())) state.status = response.status();
+  };
+  const onFailed = (request) => {
+    if (isUpload(request)) state.failed = request.failure()?.errorText || "request failed";
+  };
+  page.on("request", onRequest);
+  page.on("response", onResponse);
+  page.on("requestfailed", onFailed);
+  return {
+    state,
+    stop() {
+      page.off("request", onRequest);
+      page.off("response", onResponse);
+      page.off("requestfailed", onFailed);
+    },
+  };
+}
+
+// Waits for the page count, or decides from the portal's upload answer.
+// Returns a number (the count shown), FILE_ALREADY_UPLOADED, null (no answer
+// at all: the older page-only check takes over), or
+// { notSent } | { failed, status, serverError } | { acceptedNotShown }.
+async function waitForUploadOutcome(page, expectedCount, api) {
+  const started = Date.now();
+  const onPortal = /ivacbd\.com/i.test(page.url());
+  let lastHeartbeat = 0;
+  while (!page.isClosed()) {
+    const pageText = await page.locator("body").innerText({ timeout: 2_000 }).catch(() => "");
+    if (FILE_ALREADY_EXISTS_PATTERN.test(pageText)) return FILE_ALREADY_UPLOADED;
+    const count = getApplicantCount(pageText);
+    if (count !== null && count >= expectedCount) return count;
+
+    const { sentAt, status, failed } = api.state;
+    const now = Date.now();
+    if (status === 409) return FILE_ALREADY_UPLOADED;
+    if (status !== null && status >= 200 && status < 300) {
+      // Accepted by the server: wait for the page to show it, however slow.
+      if (now - (api.state.acceptedAt ??= now) >= UPLOAD_SHOW_WAIT_MS) return { acceptedNotShown: true };
+    } else if (status !== null) {
+      return { failed: `HTTP ${status}`, status, serverError: status >= 500 };
+    } else if (failed) {
+      return { failed, status: null, serverError: true };
+    } else if (sentAt !== null) {
+      // Sent; the busy portal is still answering.
+      if (now - sentAt >= UPLOAD_ANSWER_WAIT_MS) return { failed: "no answer from the portal", status: null, serverError: true };
+    } else if (onPortal && now - started >= UPLOAD_SEND_WAIT_MS) {
+      return { notSent: true };
+    } else if (!onPortal && now - started >= 60_000) {
+      return null;
+    }
+
+    if (now - lastHeartbeat >= 30_000) {
+      await reportVisibleIssues(page);
+      const answer = status !== null ? `accepted (HTTP ${status}), waiting for the page to show it` : sentAt !== null ? "sent, waiting for the portal's answer" : "waiting for the portal to send it";
+      console.log(`Waiting for the portal to confirm Webfile ${expectedCount} of ${expectedCount} (${answer}).`);
+      lastHeartbeat = now;
+    }
+    await page.waitForTimeout(300).catch(() => {});
+  }
+  return null;
+}
+
+async function waitForApplicantSlotReady(page, applicantNumber, usedInputs, timeout = UPLOAD_SLOT_WAIT_MS) {
   const isPrimary = applicantNumber === 1;
   const label = isPrimary ? "Primary Applicant" : `Secondary Applicant ${applicantNumber}`;
   const deadline = Date.now() + timeout;
@@ -2080,9 +2163,19 @@ async function waitForApplicantSlotReady(page, applicantNumber, usedInputs, time
     await page.waitForTimeout(300).catch(() => {});
   }
 
-  // Fallback: if timeout reached but input exists, proceed
+  // Fallback: the time is up but an upload control exists. Use it only when
+  // the Cloudflare check has passed (or there is none): the portal drops a
+  // Webfile sent without it.
   const fallbackInput = page.locator(FILE_INPUT_SELECTOR).first();
   if (await fallbackInput.count().catch(() => 0) > 0) {
+    const turnstileField = page.locator('input[name="cf-turnstile-response"], textarea[name="cf-turnstile-response"]');
+    if (await turnstileField.count().catch(() => 0) > 0) {
+      const token = await turnstileField.first().inputValue().catch(() => "");
+      if (!token || !token.trim()) {
+        log.warn(`The Cloudflare check on the upload page has not passed for ${label}; not sending the Webfile without it (the portal would drop it).`);
+        return false;
+      }
+    }
     log.info(`Proceeding with upload slot for ${label}.`);
     return true;
   }
@@ -2232,9 +2325,11 @@ export async function uploadApplicantPdfs(page, prompts, applicants, options = {
 
     if (!await waitForPortalNoticesClosed(page)) return false;
 
+    const uploadApi = watchUploadApi(page);
     try {
       await fileInput.locator.setInputFiles(applicant.path);
     } catch (error) {
+      uploadApi.stop();
       log.warn(`Could not attach ${path.basename(applicant.path)} to the ${applicant.label} upload control: ${error.message}`);
       return false;
     }
@@ -2257,6 +2352,7 @@ export async function uploadApplicantPdfs(page, prompts, applicants, options = {
     }
 
     let report = await reportVisibleIssues(page);
+    if (FILE_ALREADY_EXISTS_PATTERN.test(report.pageText) || report.issues.length > 0) uploadApi.stop();
     if (FILE_ALREADY_EXISTS_PATTERN.test(report.pageText)) {
       // The server may already have this very file (an earlier attempt that
       // the page never showed). Ask the server before giving up on it.
@@ -2283,7 +2379,25 @@ export async function uploadApplicantPdfs(page, prompts, applicants, options = {
       return false;
     }
 
-    let acceptedCount = await waitForApplicantCount(page, applicantNumber);
+    let acceptedCount = await waitForUploadOutcome(page, applicantNumber, uploadApi);
+    uploadApi.stop();
+    if (acceptedCount && typeof acceptedCount === "object") {
+      const outcome = acceptedCount;
+      if (outcome.acceptedNotShown) {
+        // The server took it (HTTP 200); the page is only slow to show it.
+        // Not sent again; the count check before Confirm reads it later.
+        log.success(`Applicant ${applicantNumber} (${applicant.label}): the portal accepted the upload (HTTP 200) but has not shown it after 3 minutes; not uploading it again.`);
+        continue;
+      }
+      if (outcome.notSent) {
+        log.warn(`The portal did not send ${applicant.label}'s Webfile to its server (no upload request in 30s). Trying again.`);
+        return false;
+      }
+      lastUploadIssueKeys = outcome.serverError ? ["server-error"] : [];
+      lastUploadIssueText = `Upload answer: ${outcome.failed}${outcome.serverError ? " (server error)" : ""}`;
+      log.warn(`The portal answered ${applicant.label}'s upload with ${outcome.failed}.`);
+      return false;
+    }
     if (acceptedCount === FILE_ALREADY_UPLOADED) {
       const serverCount = await recheckApplicantCountAfterReload(page, applicant.label, applicantNumber, options);
       if (serverCount !== null && serverCount >= applicantNumber) {
@@ -2316,7 +2430,7 @@ export async function uploadApplicantPdfs(page, prompts, applicants, options = {
       if (serverCount !== null && serverCount >= applicantNumber) {
         acceptedCount = serverCount;
       } else {
-        log.warn(`The portal shows ${serverCount ?? acceptedCount ?? "no"} applicant(s) after a reload, so ${applicant.label}'s upload did not reach the server.`);
+        log.warn(`The portal still shows ${serverCount ?? acceptedCount ?? "no"} applicant(s) after waiting, so ${applicant.label}'s upload did not reach the server.`);
         return false;
       }
     }
