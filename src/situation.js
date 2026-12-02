@@ -136,7 +136,7 @@ export async function readSituation(page, { network = null, detectPage, blankSin
   if (dom.loadingText || dom.spinner) return { state: "loading", label: "Portal is still working (loading indicator)" };
   const captcha = await withinLimit(page.evaluate(captchaStateInPage));
   if (captcha === TIMED_OUT) return WAITING_FOR_PORTAL;
-  if (captcha?.waiting) return { state: "captcha", label: "CAPTCHA check waiting" };
+  if (captcha?.waiting) return { state: "captcha", label: "Cloudflare check on the page" };
   const info = await withinLimit(detectPage(page));
   if (info === TIMED_OUT) return WAITING_FOR_PORTAL;
   if (!info) return { state: "loading", label: "Page is changing" };
