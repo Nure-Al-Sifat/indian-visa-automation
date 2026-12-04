@@ -144,6 +144,9 @@ export async function detectServerTrouble(page) {
   // A real portal page has plenty of text; an error page is short.
   const shortPage = text.length < 700;
   for (const trouble of PAGE_TROUBLE) {
+    // Seen live (3 Dec 2026): the booking guide shows the same opening hours
+    // above its Next Step button. That page is open; reloading it lost 1-2 min.
+    if (trouble.key === "portal-closed" && /next step/i.test(text)) continue;
     if (trouble.pattern.test(title) || (shortPage && trouble.pattern.test(text))) {
       return { key: trouble.key, label: trouble.label, scope: "page", text: (text || title).slice(0, 160) };
     }

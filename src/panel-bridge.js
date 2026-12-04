@@ -140,8 +140,21 @@ export const panelOtp = {
     otpCode = null;
     return code;
   },
+  // Whether this account's phone forwards its SMS to the panel.
+  smsLinked: process.env.IVAC_SMS_LINKED === "1",
+  peek() {
+    return otpCode;
+  },
+  put(code) {
+    otpCode = code;
+  },
   request(details = {}) {
     sendToPanel({ type: "need-otp", ...details });
+  },
+  // A new sign-in makes every earlier OTP useless.
+  signInSent() {
+    otpCode = null;
+    sendToPanel({ type: "sign-in" });
   },
 };
 

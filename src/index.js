@@ -830,7 +830,7 @@ async function main() {
   const network = createNetworkTracker(context);
   const blankSince = new Map();
   const situationHistory = []; // what came before, for unknown-event reports
-  // The portal allows 15 minutes from a successful OTP to finish the booking.
+  // The portal allows 15 minutes from a successful sign-in to finish the booking.
   const BOOKING_WINDOW_MS = Math.max(5, Number(process.env.IVAC_BOOKING_WINDOW_MINUTES || 15)) * 60_000;
   const LOGGED_IN_PAGES = new Set(["dashboard", "booking-guide", "webfile", "mission", "waiting", "time-slot", "declaration"]);
   const bookingWindow = { startedAt: null, finished: false, expiredReported: false, sawSignIn: false };
@@ -862,6 +862,18 @@ async function main() {
       reportProblem(`The ${Math.round(BOOKING_WINDOW_MS / 60_000)}-minute booking time ran out before payment`, situation.label);
     }
   };
+  // Seen live (19 Nov and 3 Dec 2026): the portal's login ends 15 minutes after
+  // its answer to Sign In, not after the OTP, so the clock starts there.
+  const isSignInCall = (request) => request.method() === "POST" && /\/auth\/sign[-_]in/i.test(request.url());
+  context.on("request", (request) => {
+    if (isSignInCall(request)) panelOtp.signInSent();
+  });
+  context.on("response", (response) => {
+    if (!isSignInCall(response.request()) || !response.ok()) return;
+    Object.assign(bookingWindow, { startedAt: Date.now(), finished: false, expiredReported: false });
+    problemReported = null;
+    log.info(`Sign-in accepted: ${Math.round(BOOKING_WINDOW_MS / 60_000)} minutes to finish the booking, counted from now.`);
+  });
   const windowInfo = () => (bookingWindow.startedAt !== null && !bookingWindow.finished
     ? { startedAt: bookingWindow.startedAt, limitMs: BOOKING_WINDOW_MS }
     : null);

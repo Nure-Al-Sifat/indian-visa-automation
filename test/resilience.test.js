@@ -118,7 +118,7 @@ test("OTP sent but the OTP page never opens: opens it directly, then continues a
   }
 });
 
-test("an upload the page never shows is confirmed by reloading, not uploaded twice", { timeout: 200_000 }, async () => {
+test("an accepted upload the page does not show: the list is asked for again, with no reload and no second upload", { timeout: 200_000 }, async () => {
   const browser = await launch();
   const tempDir = await mkdtemp(path.join(os.tmpdir(), "ivac-hidden-upload-"));
   const pdf = path.join(tempDir, "01 PRIMARY.pdf");
@@ -127,6 +127,7 @@ test("an upload the page never shows is confirmed by reloading, not uploaded twi
     const page = await browser.newPage();
     let serverCount = 0;
     let uploads = 0;
+    let pageLoads = 0;
     const uploadPage = () => `<!doctype html><body>
       <header><button>Logout</button></header>
       <p>Total number of applicants: <span class="text-orange">${serverCount}</span></p>
@@ -135,8 +136,15 @@ test("an upload the page never shows is confirmed by reloading, not uploaded twi
       <input type="file" accept=".pdf,application/pdf" class="hidden">
       <button id="confirm" type="button" ${serverCount ? "" : "disabled"}>Confirm All Information is Correct</button>
       <script>
-        // Busy portal: the server stores the file, but the page is not updated.
-        document.querySelector('input[type=file]').addEventListener('change', () => { fetch('/api/upload', { method: 'POST' }); });
+        // Busy portal: the server stores the file, but the new list fails. Like
+        // the live app, the page asks for its list each time it is opened.
+        addEventListener('popstate', async () => {
+          if (location.pathname !== '/appointment/file-upload') return;
+          const { count } = await (await fetch('/api/file/over_view_v4', { method: 'POST' })).json();
+          document.querySelector('.text-orange').textContent = count;
+          document.querySelector('#confirm').disabled = !count;
+        });
+        document.querySelector('input[type=file]').addEventListener('change', () => { fetch('/api/file/upload_file-v2', { method: 'POST' }); });
         document.querySelector('#confirm').addEventListener('click', () => {
           document.body.innerHTML = '<h1>Payment Details</h1><button>Pay Now</button>';
           document.documentElement.dataset.done = 'yes';
@@ -144,11 +152,13 @@ test("an upload the page never shows is confirmed by reloading, not uploaded twi
       </script></body>`;
     await page.route("https://ivac.test/**", (route) => {
       const { pathname } = new URL(route.request().url());
-      if (pathname === "/api/upload") {
+      if (pathname === "/api/file/upload_file-v2") {
         uploads += 1;
         serverCount += 1;
         return route.fulfill({ status: 200, contentType: "application/json", body: "{}" });
       }
+      if (/over_view/.test(pathname)) return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ count: serverCount }) });
+      pageLoads += 1;
       return route.fulfill({ status: 200, contentType: "text/html", body: uploadPage() });
     });
     await page.goto("https://ivac.test/appointment/file-upload");
@@ -157,6 +167,7 @@ test("an upload the page never shows is confirmed by reloading, not uploaded twi
     await runGuidedBookingFlow(page, prompts, null, { autoUseDocFolder: true, autoConfirmApplicants: true, docFolder: tempDir });
 
     assert.equal(uploads, 1, "the file was sent once, never again");
+    assert.equal(pageLoads, 1, "the page was never reloaded");
     assert.equal(serverCount, 1);
   } finally {
     await browser.close();

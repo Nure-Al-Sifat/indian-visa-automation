@@ -3327,6 +3327,7 @@
               <button type="button" class="sm primary qSend">
                 Submit Answer
               </button>
+              <button type="button" class="sm qNoOtp" hidden>No OTP came</button>
             </div>
           </div>
 
@@ -4843,6 +4844,12 @@
               $(".qInput", q).value = "";
             }
             q.dataset.id = a.question.id;
+            const noOtp = $(".qNoOtp", q);
+            noOtp.hidden = !/otp sms may still have come/i.test(a.question.text);
+            noOtp.onclick = () => {
+              $(".qInput", q).value = "no";
+              void answer(a.name);
+            };
           } else {
             q.hidden = true;
           }
@@ -5528,6 +5535,15 @@
               toast(`Account "${name}" removed.`, "info");
               return;
             }
+            if (action === "stop" && accounts.get(name)?.unusedOtp) {
+              const ok = await confirmDialog({
+                title: `"${name}" has an unused OTP`,
+                desc: "Its OTP has been sent but not used yet. Stopping now wastes it, and the next sign-in uses another of the day's 3 OTPs.",
+                confirmText: "Stop Anyway",
+                danger: true,
+              });
+              if (!ok) return;
+            }
             await api(
               "POST",
               `/api/accounts/${encodeURIComponent(name)}/${action}`,
@@ -5605,9 +5621,10 @@
         };
 
         $("#stopAll").onclick = async () => {
+          const withOtp = [...accounts.values()].filter((a) => a.unusedOtp).map((a) => a.name);
           const ok = await confirmDialog({
             title: "Stop all running accounts?",
-            desc: "This will close every active browser window and cancel any scheduled starts.",
+            desc: `This will close every active browser window and cancel any scheduled starts.${withOtp.length ? ` Unused OTPs will be wasted: ${withOtp.join(", ")}.` : ""}`,
             confirmText: "Stop All",
             danger: true,
           });
@@ -6593,7 +6610,7 @@
             text = `🟢 On: ${s.label}${forTime}`;
             color = "#1d7a3a";
           }
-          // Booking time: 15 minutes from the successful OTP.
+          // Booking time: 15 minutes from the successful sign-in.
           if (s.window && s.window.startedAt) {
             const leftMs = s.window.limitMs - (Date.now() - s.window.startedAt);
             text += leftMs > 0 ? ` · ⏱ ${situationSeconds(leftMs)} left` : " · ⏱ booking time over";

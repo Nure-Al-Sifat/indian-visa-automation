@@ -536,6 +536,7 @@ function handleRunnerMessage(runner, message) {
         if (!runner.otpStatus || runner.otpStatus === "verified") runner.otpStatus = "waiting";
       } else if (previousKey === "otp") {
         runner.needsOtp = false;
+        runner.otpArrivedAt = null;
         runner.otpStatus = "verified";
       }
       if (message.key === "payment") runner.state = "payment";
@@ -543,6 +544,13 @@ function handleRunnerMessage(runner, message) {
       else if (runner.state === "needs-otp" && message.key !== "otp" && message.key !== "login") runner.state = "running";
       break;
     }
+    case "sign-in":
+      // Every Sign In makes the earlier OTPs useless.
+      runner.signInAt = Date.now();
+      runner.otpArrivedAt = null;
+      runner.needsOtp = false;
+      if (runner.state === "needs-otp") runner.state = "running";
+      break;
     case "need-otp":
       if (!runner.needsOtp) runner.otpSince = Date.now();
       runner.needsOtp = true;
@@ -635,6 +643,8 @@ async function launchRunnerProcess(name) {
     );
   }
 
+  const smsLinked = await phoneForwardsSms(name);
+  if (!runner.launching) return; // stopped meanwhile
   const child = spawn(process.execPath, [RUNNER_PATH], {
     cwd: PROJECT_ROOT,
     env: {
@@ -651,6 +661,7 @@ async function launchRunnerProcess(name) {
       IVAC_RADAR_INTERVAL_MS: String(settings.radarIntervalSeconds * 1000),
       IVAC_DEFAULT_PROXY: settings.defaultProxy,
       IVAC_PROXY_ON_FAIL: settings.proxyOnFail,
+      IVAC_SMS_LINKED: smsLinked ? "1" : "0",
       ...(wsEndpoint ? { IVAC_BROWSER_WS: wsEndpoint } : {}),
     },
     stdio: ["ignore", "pipe", "pipe", "ipc"],
@@ -1062,6 +1073,8 @@ async function accountView(name, { includeLogs = false } = {}) {
     // When this account started waiting for its OTP (for the panel's OTP bar).
     otpSince: runner.needsOtp ? runner.otpSince || null : null,
     otpStatus: runner.otpStatus,
+    // An OTP of the latest sign-in that has not been used yet (Stop warns).
+    unusedOtp: Boolean(runner.child && (runner.page?.key === "otp" || (runner.otpArrivedAt && Date.now() - runner.otpArrivedAt < 10 * 60_000))),
     question: runner.question,
     paymentUrl: runner.paymentUrl || null,
     // The latest SMS that carried an OTP.
@@ -1382,11 +1395,35 @@ function syncSmsReceiver() {
   return smsSyncChain;
 }
 
+// Only OTPs that arrived after the latest Sign In are used. When this panel did
+// not see the sign-in, the OTP may be a little older than the OTP page.
+function otpValidSince(runner) {
+  const waitingSince = runner.otpSince || Date.now();
+  return runner.signInAt ? Math.max(runner.signInAt, waitingSince - 10 * 60_000) : waitingSince - SMS_EARLY_MS;
+}
+
+// A phone held back by a bad connection can forward an old SMS late; the
+// phone's own time shows it (30s allowed for a clock that is off).
+function isOtpForLatestSignIn(runner, record) {
+  if (record.arrivedAt < otpValidSince(runner)) return false;
+  return !(runner.signInAt && record.receivedAt && record.receivedAt < runner.signInAt - 30_000);
+}
+
+// True when this account's phone has sent an SMS to the panel lately.
+async function phoneForwardsSms(name) {
+  try {
+    await ensureSmsStore();
+    return (await smsStore.recent({ account: name, limit: 1 })).length > 0;
+  } catch {
+    return false;
+  }
+}
+
 // Gives an SMS OTP to an account that is waiting for one. Returns true when sent.
 async function deliverSmsOtp(name, record) {
   const runner = runnerFor(name);
   if (!record?.otp || record.deliveredAt || !runner.child || !runner.needsOtp || runner.smsDelivering) return false;
-  if (record.arrivedAt < (runner.otpSince || 0) - SMS_EARLY_MS) return false;
+  if (!isOtpForLatestSignIn(runner, record)) return false;
   runner.smsDelivering = true;
   try {
     const result = sendToRunner(name, { type: "otp", code: record.otp });
@@ -1407,7 +1444,7 @@ async function deliverSmsOtp(name, record) {
 async function deliverPendingSms(name) {
   await ensureSmsStore();
   const runner = runnerFor(name);
-  const record = await latestUnusedOtp(smsStore, name, (runner.otpSince || Date.now()) - SMS_EARLY_MS);
+  const record = await latestUnusedOtp(smsStore, name, otpValidSince(runner));
   if (record) await deliverSmsOtp(name, record);
 }
 
@@ -1456,6 +1493,7 @@ async function handleIncomingSms(payload, tokenEntry) {
     tokenId: tokenEntry.id || null,
     note,
   });
+  if (account && otp && isOtpForLatestSignIn(runnerFor(account), record)) runnerFor(account).otpArrivedAt = record.arrivedAt;
   const delivered = account && otp ? await deliverSmsOtp(account, record) : false;
   broadcast({ type: "sms", sms: smsView(record) });
   if (account) scheduleAccountBroadcast(account);

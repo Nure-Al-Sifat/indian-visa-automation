@@ -108,7 +108,7 @@ test("SessionLogger persists unlimited log lines, API metrics, and session summa
     assert.match(latest.content, /Session Summary \| Account: user1/);
     assert.match(latest.content, /429=1, 5xx=1/);
   } finally {
-    await rm(dir, { recursive: true, force: true });
+    await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
 });
 
@@ -258,7 +258,7 @@ test("panel server: live settings, concurrency queue, circuit breaker pause/rese
     await call("POST", "/api/stop-all");
   } finally {
     child.kill();
-    await rm(dir, { recursive: true, force: true });
+    await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
 });
 
@@ -385,7 +385,7 @@ test("Radar detects portal open -> auto-wakes Standby accounts, plus Live Peek &
     await call("POST", "/api/stop-all");
   } finally {
     child.kill();
-    await rm(dir, { recursive: true, force: true });
+    await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
 });
 
@@ -489,7 +489,7 @@ test("Session Reconciliation: automatically invalidates old session when credent
     assert.equal(await access(sessionFile).then(() => true).catch(() => false), false);
     assert.equal(await access(prefFile).then(() => true).catch(() => false), false);
   } finally {
-    await rm(dir, { recursive: true, force: true });
+    await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
 });
 
@@ -579,7 +579,7 @@ test("panel server supports custom domains, PORT env, X-Forwarded-Host, and CSRF
   } finally {
     child.kill("SIGTERM");
     await new Promise((r) => child.once("exit", r));
-    await rm(dir, { recursive: true, force: true });
+    await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
 });
 
@@ -651,7 +651,7 @@ test("panel server serves noVNC static files and proxies /websockify binary fram
     child.kill("SIGTERM");
     await new Promise((r) => child.once("exit", r));
     await new Promise((r) => mockVnc.close(r));
-    await rm(dir, { recursive: true, force: true });
+    await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
 });
 
@@ -679,6 +679,6 @@ test("discoverExtensions finds unpacked extensions and buildChromeArgs enables/l
     assert.equal(enabledWithPaths.includes(`--load-extension=${extA}`), true);
     assert.equal(enabledWithPaths.includes(`--disable-extensions-except=${extA}`), true);
   } finally {
-    await rm(dir, { recursive: true, force: true });
+    await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
 });

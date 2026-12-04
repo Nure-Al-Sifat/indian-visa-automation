@@ -402,6 +402,57 @@ const PORTAL_LOADING_PATTERN = /loading your appointment status|^\s*loading\s*(?
 const PORTAL_LOADING_MAX_MS = 5 * 60_000;
 const PORTAL_LOADING_RELOAD_AFTER_MS = 2 * 60_000;
 
+// The portal's own requests that are still being answered (up to 2 minutes
+// when it is busy). An empty list or calendar only means "nothing there" once
+// its request has been answered.
+const portalCallsByPage = new WeakMap();
+function trackPortalCalls(page) {
+  let state = portalCallsByPage.get(page);
+  if (state) return state;
+  state = { pending: new Map(), answered: [] };
+  portalCallsByPage.set(page, state);
+  const done = (request) => {
+    if (!state.pending.delete(request)) return;
+    state.answered.push({ url: request.url(), at: Date.now() });
+    if (state.answered.length > 50) state.answered.shift();
+  };
+  page.on("request", (request) => {
+    if (["xhr", "fetch"].includes(request.resourceType()) && /\/api\//i.test(request.url())) state.pending.set(request, Date.now());
+  });
+  page.on("requestfinished", done);
+  page.on("requestfailed", done);
+  return state;
+}
+
+function isPortalAnswering(page, pattern = /./) {
+  const now = Date.now();
+  return [...trackPortalCalls(page).pending].some(([request, since]) => now - since < 4 * 60_000 && pattern.test(request.url()));
+}
+
+// Opens one of the portal's pages inside the app that is already loaded, the way
+// its own links do. A page reload takes 2-3 minutes when the portal is busy and
+// starts everything from zero; this only sends the new page's own request.
+async function openInsideApp(page, pathname, state = null) {
+  await page.evaluate(([target, saved]) => {
+    history.pushState(saved, "", target);
+    dispatchEvent(new PopStateEvent("popstate", { state: saved }));
+  }, [pathname, state]).catch(() => {});
+}
+
+// Makes the open page ask the portal for its data again, without a reload.
+async function askPortalAgain(page) {
+  const here = await page.evaluate(() => ({ path: location.pathname + location.search, state: history.state })).catch(() => null);
+  if (!here) return;
+  await openInsideApp(page, "/");
+  await page.waitForTimeout(300).catch(() => {});
+  await openInsideApp(page, here.path, here.state);
+  await page.waitForTimeout(700).catch(() => {});
+}
+
+const UPLOAD_STATUS_API = /file_confirmation|slot-status|check-appointment|over_?view/i;
+const BOOKING_CONFIG_API = /booking-config/i;
+const RESERVE_SLOT_API = /reserve[_-]booking[_-]slot/i;
+
 async function waitForPortalStep(page, label, candidates, timeout = 60_000) {
   let lastHeartbeat = 0;
   let lastTroubleCheck = Date.now();
@@ -1103,8 +1154,11 @@ async function chooseFileInput(page, prompts, applicantNumber, usedInputs) {
 }
 
 async function waitForDateStep(page) {
-  const deadline = Date.now() + 15_000;
-  while (Date.now() < deadline) {
+  // Seen live: after Confirm Mission the portal took 11-90s to answer.
+  const started = Date.now();
+  let deadline = started + 15_000;
+  while (!page.isClosed() && Date.now() < deadline) {
+    if (isPortalAnswering(page) && Date.now() - started < 4 * 60_000) deadline = Math.max(deadline, Date.now() + 10_000);
     const url = page.url ? page.url() : "";
     if (/\/appointment\/(?:waiting|time-slot|declaration)/i.test(url)) {
       return true;
@@ -1267,8 +1321,11 @@ export async function chooseFromCustomDropdown(page, prompts, { caption, kind, p
     log.warn(`Could not find the ${kind} dropdown.`);
     return null;
   }
-  const enableDeadline = Date.now() + 15_000;
-  while (!await trigger.isEnabled().catch(() => false) && Date.now() < enableDeadline) {
+  // Seen live: the list took 26-37s to load, so wait for it instead of giving up.
+  const enableStarted = Date.now();
+  let enableDeadline = enableStarted + 15_000;
+  while (!page.isClosed() && !await trigger.isEnabled().catch(() => false) && Date.now() < enableDeadline) {
+    if (isPortalAnswering(page) && Date.now() - enableStarted < 4 * 60_000) enableDeadline = Math.max(enableDeadline, Date.now() + 10_000);
     await page.waitForTimeout(300).catch(() => {});
   }
   if (!await trigger.isEnabled().catch(() => false)) {
@@ -1290,8 +1347,10 @@ export async function chooseFromCustomDropdown(page, prompts, { caption, kind, p
   await clickPortalControl(page, trigger, { timeout: 5_000 });
 
   let options = [];
-  const listDeadline = Date.now() + 8_000;
-  while (options.length === 0 && Date.now() < listDeadline) {
+  const listStarted = Date.now();
+  let listDeadline = listStarted + 8_000;
+  while (!page.isClosed() && options.length === 0 && Date.now() < listDeadline) {
+    if (isPortalAnswering(page) && Date.now() - listStarted < 4 * 60_000) listDeadline = Math.max(listDeadline, Date.now() + 5_000);
     await page.waitForTimeout(300).catch(() => {});
     options = await page.evaluate(() => {
       const isVisible = (node) => {
@@ -1576,13 +1635,78 @@ async function readCalendarMonth(page) {
     .first().innerText({ timeout: 1_000 }).then((text) => text.trim()).catch(() => "");
 }
 
+async function hasLeftCalendar(page) {
+  for (let check = 0; check < 2; check += 1) {
+    if (page.isClosed() || (await detectPortalPage(page)).key === "time-slot") return false;
+    if (check === 0) await page.waitForTimeout(500).catch(() => {});
+  }
+  return true;
+}
+
+// Waits for the calendar's dates and returns the enabled days. When this month
+// has none, looks at the next month, then back, and keeps switching between
+// those two until a date opens. Returns [] when the page moved on or time is up.
+async function findOpenCalendarDays(page, deadline) {
+  const calls = trackPortalCalls(page);
+  let settledAt = Date.now();
+  let refreshedAt = Date.now();
+  let onNextMonth = false;
+  let announced = "";
+  const say = (text) => {
+    if (announced !== text) log.waiting(text);
+    announced = text;
+  };
+  while (!page.isClosed() && Date.now() < deadline) {
+    await confirmContinueDialogIfShown(page, { appearTimeout: 0 });
+    const days = await findEnabledCalendarDays(page);
+    if (days.length > 0) return days;
+    if (await hasLeftCalendar(page)) return [];
+    // Seen live (3 Dec 2026): the dates came 66s after the page opened.
+    if (isPortalAnswering(page, BOOKING_CONFIG_API)) {
+      say("The calendar is still loading its dates; waiting for them.");
+      settledAt = Date.now();
+      refreshedAt = Date.now();
+      await page.waitForTimeout(300).catch(() => {});
+      continue;
+    }
+    if (Date.now() - settledAt < 2_000) {
+      await page.waitForTimeout(200).catch(() => {});
+      continue;
+    }
+    say("No date is open yet. Switching between this month and the next one until a date opens.");
+    // The dates come with the page, so ask the portal for them again once a
+    // minute, unless it has already sent new ones by itself.
+    const lastAnswer = calls.answered.findLast(({ url }) => BOOKING_CONFIG_API.test(url))?.at || 0;
+    if (Date.now() - Math.max(refreshedAt, lastAnswer) >= 60_000) {
+      refreshedAt = Date.now();
+      onNextMonth = false;
+      log.info("Asking the portal for new dates (without reloading the page).");
+      await askPortalAgain(page);
+      settledAt = Date.now();
+      continue;
+    }
+    const other = page.getByRole("button", { name: onNextMonth ? /previous month/i : /next month/i }).first();
+    if (await other.isEnabled({ timeout: 1_000 }).catch(() => false)) {
+      await clickPortalControl(page, other, { timeout: 3_000 });
+      onNextMonth = !onNextMonth;
+    }
+    settledAt = Date.now();
+  }
+  return [];
+}
+
 // Handles the live /appointment/time-slot calendar: picks a random enabled
 // day, waits for Turnstile and clicks Continue Booking. Returns undefined when
 // that page is not shown, the chosen date label on success, or null on failure.
 export async function selectCalendarDateAndContinue(page, { random = Math.random, timeout = 60_000, retryFor = 20 * 60_000, retryEvery = 30_000 } = {}) {
   const continueLocator = page.locator('button, [role="button"]').filter({ hasText: CONTINUE_BOOKING_PATTERN });
-  if (await continueLocator.count().catch(() => 0) === 0) {
-    return undefined;
+  // While the portal works, the button shows a spinner instead of its text.
+  trackPortalCalls(page);
+  const buttonDeadline = Date.now() + 3 * 60_000;
+  while (!page.isClosed() && await continueLocator.count().catch(() => 0) === 0) {
+    if (!/\/appointment\/time-slot\b/i.test(page.url()) || Date.now() >= buttonDeadline) return undefined;
+    await confirmContinueDialogIfShown(page, { appearTimeout: 0 });
+    await page.waitForTimeout(300).catch(() => {});
   }
   log.step("Appointment Date", "Calendar page detected");
   // Start the Cloudflare check early: it only runs once the widget is on screen.
@@ -1590,18 +1714,10 @@ export async function selectCalendarDateAndContinue(page, { random = Math.random
     await page.waitForTimeout(800).catch(() => {});
   }
 
-  let days = await findEnabledCalendarDays(page);
-  for (let monthsAhead = 0; days.length === 0 && monthsAhead < 2; monthsAhead += 1) {
-    const nextMonth = page.getByRole("button", { name: /next month/i });
-    if (!await nextMonth.isEnabled().catch(() => false)) {
-      break;
-    }
-    await clickPortalControl(page, nextMonth, { timeout: 3_000 });
-    await page.waitForTimeout(400).catch(() => {});
-    days = await findEnabledCalendarDays(page);
-  }
+  const days = await findOpenCalendarDays(page, Date.now() + retryFor);
   if (days.length === 0) {
-    log.warn("No available appointment date is enabled in the calendar. Guided booking stopped.");
+    if (await hasLeftCalendar(page)) return undefined;
+    log.warn(`No appointment date opened in ${Math.round(retryFor / 60_000)} minutes. Guided booking stopped.`);
     return null;
   }
 
@@ -1636,6 +1752,10 @@ export async function selectCalendarDateAndContinue(page, { random = Math.random
   let shouldSwitchDate = false;
   for (let attempt = 1; !page.isClosed() && Date.now() < retryDeadline; attempt += 1) {
     if (attempt > 1) {
+      if (await hasLeftCalendar(page)) {
+        log.success(`Booking continued with ${currentLabel}.`);
+        return currentLabel;
+      }
       if (shouldSwitchDate) {
         shouldSwitchDate = false;
         const freshDays = await findEnabledCalendarDays(page);
@@ -1673,10 +1793,16 @@ export async function selectCalendarDateAndContinue(page, { random = Math.random
     // request runs, and then the page can stay on the date picker with "All
     // slots for this date are temporarily held...". So "moved on" means the
     // page itself is no longer the date picker, checked twice in a row.
-    const stepDeadline = Date.now() + Math.min(timeout, 15_000);
+    const clickedAt = Date.now();
+    let stepDeadline = clickedAt + Math.min(timeout, 15_000);
     let leftCalendarChecks = 0;
     while (!page.isClosed() && Date.now() < stepDeadline) {
       await page.waitForTimeout(500).catch(() => {});
+      // Seen live: reserving the slot took 28-61s; clicking again meanwhile
+      // would only disturb it.
+      if (isPortalAnswering(page, RESERVE_SLOT_API) && Date.now() - clickedAt < 4 * 60_000) {
+        stepDeadline = Math.max(stepDeadline, Date.now() + 10_000);
+      }
       const notices = await readPortalNotifications(page);
       if (notices.some((text) => SLOTS_HELD_PATTERN.test(text) || TRY_LATER_PATTERN.test(text))) {
         break;
@@ -1729,6 +1855,9 @@ async function chooseDate(page, prompts) {
   const calendarResult = await selectCalendarDateAndContinue(page);
   if (calendarResult !== undefined) {
     return calendarResult;
+  }
+  if (["payment", "declaration", "confirmed"].includes((await detectPortalPage(page)).key)) {
+    return "the date selected earlier";
   }
 
   const waitForSubmitStep = () => waitForPortalStep(page, "consent or appointment-submit step", [
@@ -2016,7 +2145,31 @@ const UPLOAD_SLOT_WAIT_MS = 3 * 60_000;
 const UPLOAD_API_PATTERN = /\/file\/upload_file/i;
 const UPLOAD_SEND_WAIT_MS = 30_000;
 const UPLOAD_ANSWER_WAIT_MS = 3 * 60_000;
-const UPLOAD_SHOW_WAIT_MS = 3 * 60_000;
+// Seen live (3 Dec 2026): after an accepted upload the page asks for the new
+// list (over_view, 12-30s) and then shows the applicant. It is waited for as long
+// as that request runs; when it failed, the page is made to ask again.
+const UPLOAD_SHOW_WAIT_MS = 10 * 60_000;
+const UPLOAD_SHOW_IDLE_MS = 10_000;
+
+// The portal can open a later step while the upload page is still showing
+// (seen live 3 Dec 2026: a second upload then got "Appointment not found").
+const UPLOAD_MOVED_ON = "moved-on";
+function hasLeftUploadPage(page) {
+  return /\/appointment\/(?:mission|waiting|time-slot|declaration|continue-payment|confirm-payment)\b/i.test(page.url());
+}
+
+// Before uploading: lets the portal say which Webfiles it already has.
+async function waitForUploadStatus(page) {
+  const deadline = Date.now() + 2 * 60_000;
+  let announced = false;
+  while (!page.isClosed() && !hasLeftUploadPage(page) && isPortalAnswering(page, UPLOAD_STATUS_API) && Date.now() < deadline) {
+    if (!announced) log.waiting("Waiting for the portal to say which Webfiles are already uploaded.");
+    announced = true;
+    await page.waitForTimeout(300).catch(() => {});
+  }
+  if (announced) await page.waitForTimeout(1_000).catch(() => {});
+  return hasLeftUploadPage(page);
+}
 
 function watchUploadApi(page) {
   const state = { sentAt: null, status: null, failed: null };
@@ -2052,6 +2205,7 @@ async function waitForUploadOutcome(page, expectedCount, api) {
   const onPortal = /ivacbd\.com/i.test(page.url());
   let lastHeartbeat = 0;
   while (!page.isClosed()) {
+    if (hasLeftUploadPage(page)) return { movedOn: true };
     const pageText = await page.locator("body").innerText({ timeout: 2_000 }).catch(() => "");
     if (FILE_ALREADY_EXISTS_PATTERN.test(pageText)) return FILE_ALREADY_UPLOADED;
     const count = getApplicantCount(pageText);
@@ -2061,8 +2215,17 @@ async function waitForUploadOutcome(page, expectedCount, api) {
     const now = Date.now();
     if (status === 409) return FILE_ALREADY_UPLOADED;
     if (status !== null && status >= 200 && status < 300) {
-      // Accepted by the server: wait for the page to show it, however slow.
-      if (now - (api.state.acceptedAt ??= now) >= UPLOAD_SHOW_WAIT_MS) return { acceptedNotShown: true };
+      // Accepted by the server. Never reloaded: a reload takes minutes.
+      api.state.acceptedAt ??= now;
+      if (now - api.state.acceptedAt >= UPLOAD_SHOW_WAIT_MS) return { acceptedNotShown: true };
+      if (isPortalAnswering(page)) api.state.quietSince = null;
+      else if (now - (api.state.quietSince ??= now) >= UPLOAD_SHOW_IDLE_MS) {
+        api.state.quietSince = null;
+        log.info("The portal has the file but did not send the new list. Asking for the list again (without reloading the page).");
+        await askPortalAgain(page);
+        // The portal may open the booking guide instead of the upload page.
+        if (/\/appointment\/notice/.test(page.url())) return { acceptedNotShown: true };
+      }
     } else if (status !== null) {
       return { failed: `HTTP ${status}`, status, serverError: status >= 500 };
     } else if (failed) {
@@ -2095,6 +2258,7 @@ async function waitForApplicantSlotReady(page, applicantNumber, usedInputs, time
   let addAttempted = false;
 
   while (!page.isClosed() && Date.now() < deadline) {
+    if (hasLeftUploadPage(page)) return false;
     if (!await waitForPortalNoticesClosed(page, 2_000)) {
       return false;
     }
@@ -2227,6 +2391,7 @@ async function recheckApplicantCountAfterReload(page, applicantLabel, expectedCo
   const waitDeadline = Date.now() + timeoutMs;
   let last = null;
   while (!page.isClosed() && Date.now() < waitDeadline) {
+    if (hasLeftUploadPage(page)) return last;
     last = await readCount();
     if (last !== null && last >= expectedCount) {
       log.info(`The portal now shows ${last} applicant(s).`);
@@ -2314,7 +2479,9 @@ export async function uploadApplicantPdfs(page, prompts, applicants, options = {
     log.step("Webfile Upload", `Preparing applicant ${applicantNumber} of ${applicants.length} (${applicant.label}): ${path.basename(applicant.path)}`);
 
     // Ensure slot is 100% ready (Turnstile verified, dropzone enabled, not loading) before attaching
-    if (!await waitForApplicantSlotReady(page, applicantNumber, usedInputs)) {
+    const slotReady = await waitForApplicantSlotReady(page, applicantNumber, usedInputs);
+    if (hasLeftUploadPage(page)) return UPLOAD_MOVED_ON;
+    if (!slotReady) {
       log.warn(`The portal was not ready to receive ${applicant.label}'s Webfile.`);
       return false;
     }
@@ -2385,10 +2552,13 @@ export async function uploadApplicantPdfs(page, prompts, applicants, options = {
     uploadApi.stop();
     if (acceptedCount && typeof acceptedCount === "object") {
       const outcome = acceptedCount;
+      if (outcome.movedOn) return UPLOAD_MOVED_ON;
       if (outcome.acceptedNotShown) {
-        // The server took it (HTTP 200); the page is only slow to show it.
-        // Not sent again; the count check before Confirm reads it later.
-        log.success(`Applicant ${applicantNumber} (${applicant.label}): the portal accepted the upload (HTTP 200) but has not shown it after 3 minutes; not uploading it again.`);
+        // Not sent again; the recheck also goes through the booking guide when
+        // the portal went back to it.
+        log.success(`Applicant ${applicantNumber} (${applicant.label}): the portal accepted the upload but does not show it yet; not uploading it again.`);
+        await recheckApplicantCountAfterReload(page, applicant.label, applicantNumber, options);
+        if (hasLeftUploadPage(page)) return UPLOAD_MOVED_ON;
         continue;
       }
       if (outcome.notSent) {
@@ -2634,6 +2804,10 @@ async function clickNextStepIfPresent(page) {
     { locator: page.locator(FILE_INPUT_SELECTOR).first(), state: "attached" },
     { locator: page.getByText(/upload primary applicant(?:'s|’s) webfile/i) },
     { locator: page.getByText(/upload other applicant(?:'s|’s) webfile/i) },
+    // With the Webfiles already saved, the portal opens a later step instead.
+    { locator: page.locator('button, [role="button"]').filter({ hasText: MISSION_CONFIRM_PATTERN }) },
+    { locator: page.locator('button, [role="button"]').filter({ hasText: CONTINUE_BOOKING_PATTERN }) },
+    { locator: page.getByRole("button", { name: /pay now|pay with dgepay/i }) },
   ], 3 * 60_000);
   if (!uploadStepReady) {
     console.log("Next Step was clicked, but the Webfile upload step did not appear. Guided booking stopped for review.");
@@ -2812,6 +2986,7 @@ async function fillAndSubmitLogin(page, credentials) {
         return { fieldsFilled: true, submitted: false };
       }
 
+      Object.assign(watchSignInApi(page), { sentAt: null, pending: false, answer: null });
       if (!await clickPortalControl(page, submitButton, { timeout: 5_000 })) {
         return { fieldsFilled: true, submitted: false };
       }
@@ -3083,10 +3258,74 @@ const MAX_FAILED_SIGN_IN_RETRIES = 8;
 // Please try again after the current time window." Every further Sign In
 // click is another OTP request, so the account stops and the panel asks.
 export const OTP_LIMIT_PATTERN = /too many otp requests|after the current time window|otp (?:request )?limit|maximum (?:number of )?otp/i;
-const SIGN_IN_API_PATTERN = /\/auth\/sign-in/i;
+const SIGN_IN_API_PATTERN = /\/auth\/sign[-_]in/i;
 const OTP_SENT_BUT_STUCK_MS = 20_000;
+// After a sign-in error the OTP SMS can still be on its way. Accounts whose
+// phone forwards SMS wait this long for it; the others wait for the operator.
+const OTP_AFTER_ERROR_WAIT_MS = 45_000;
 
-export async function waitForAuthenticationOutcome(page, afterOtp = false, timeout = 10 * 60_000) {
+// What a failed sign-in means. Seen live (3 Dec 2026): "Invalid credentials"
+// and "You can log in after 1 minute(s) and 3 second(s)" were both retried as
+// if the server was overloaded. Returns null when the text is no failure.
+export function classifySignInFailure(text, status = null) {
+  const message = String(text || "");
+  const wait = message.match(/log\s*in (?:again )?after\s+(?:(\d+)\s*minutes?(?:\(s\))?)?\s*(?:and\s*)?(?:(\d+)\s*seconds?(?:\(s\))?)?/i);
+  if (wait && (wait[1] || wait[2])) {
+    return { kind: "wait", waitMs: (Number(wait[1] || 0) * 60 + Number(wait[2] || 0)) * 1000 };
+  }
+  if (OTP_LIMIT_PATTERN.test(message) || status === 429) return { kind: "limit" };
+  if (/invalid credentials?|(?:wrong|incorrect|invalid) password/i.test(message)) return { kind: "credentials" };
+  if (SIGN_IN_FAILED_PATTERN.test(message) || status >= 500 || status === 0) return { kind: "server" };
+  return null;
+}
+
+// Follows the portal's sign-in call: whether one is still being answered (seen
+// live: up to 2 minutes) and what the answer was.
+const signInWatches = new WeakMap();
+function watchSignInApi(page) {
+  let state = signInWatches.get(page);
+  if (state) return state;
+  state = { sentAt: null, pending: false, answer: null };
+  signInWatches.set(page, state);
+  const isSignIn = (request) => request.method() === "POST" && SIGN_IN_API_PATTERN.test(request.url());
+  page.on("request", (request) => {
+    if (isSignIn(request)) Object.assign(state, { sentAt: Date.now(), pending: true, answer: null });
+  });
+  page.on("response", async (response) => {
+    if (!isSignIn(response.request())) return;
+    const status = response.status();
+    const body = status >= 400 ? await response.text().catch(() => "") : "";
+    state.answer = { status, text: body.match(/"message"\s*:\s*"([^"]+)"/)?.[1] || body.replace(/<[^>]+>/g, " ").slice(0, 200) };
+    state.pending = false;
+  });
+  page.on("requestfailed", (request) => {
+    if (!isSignIn(request)) return;
+    state.pending = false;
+    state.answer ??= { status: 0, text: request.failure()?.errorText || "request failed" };
+  });
+  return state;
+}
+
+// Asks in the panel whether the OTP came although sign-in failed, for phones
+// that do not forward their SMS. Sets check.none, or hands the code over.
+async function askWhetherOtpCame(prompts, check) {
+  while (!check.abort.signal.aborted && !check.none) {
+    let answer;
+    try {
+      answer = String(await prompts.question("Sign in failed, but the OTP SMS may still have come. Type the OTP code if it came, or \"no\" if it did not:", { signal: check.abort.signal })).trim();
+    } catch {
+      return;
+    }
+    const digits = answer.replace(/\D/g, "");
+    if (digits.length >= 4 && digits.length <= 8) {
+      otpProvider?.put?.(digits);
+      return;
+    }
+    if (/^(?:no?|na|না)$/i.test(answer)) check.none = true;
+  }
+}
+
+export async function waitForAuthenticationOutcome(page, afterOtp = false, timeout = 10 * 60_000, { prompts = null } = {}) {
   let lastHeartbeat = 0;
   let sawAlert = false;
   const started = Date.now();
@@ -3094,19 +3333,29 @@ export async function waitForAuthenticationOutcome(page, afterOtp = false, timeo
   let lastActivity = Date.now();
   let otpSentAt = 0;
   let triedOtpPageDirectly = false;
-  let reclicks = 0;
+  let silentTries = 0;
   let lastTroubleCheck = 0;
-  let signInFailedAt = 0;
-  let retryAfterMs = 0;
+  let failure = null;
   let failedRetries = 0;
-  // The sign-in API itself says when the OTP limit is reached (HTTP 429).
-  let otpLimitAnswer = "";
-  const onSignInAnswer = async (response) => {
-    if (response.status() !== 429 || !SIGN_IN_API_PATTERN.test(response.url())) return;
-    const body = await response.text().catch(() => "");
-    otpLimitAnswer = OTP_LIMIT_PATTERN.test(body) ? (body.match(/"message"\s*:\s*"([^"]+)"/)?.[1] || "Too many OTP requests") : "Too many requests (HTTP 429)";
+  let credentialFailures = 0;
+  // Messages of an earlier try that are still on the page.
+  let oldNotices = [];
+  const api = watchSignInApi(page);
+  const endOtpCheck = () => {
+    failure?.otpCheck?.abort.abort();
   };
-  page.on("response", onSignInAnswer);
+  const onOtpPage = async () => isOtpPageVisible(page, await page.locator("body").innerText({ timeout: 2_000 }).catch(() => ""));
+  const openOtpPage = async () => {
+    await openInsideApp(page, OTP_PAGE_PATH);
+    await page.waitForTimeout(2_000).catch(() => {});
+    // The address alone does not prove it: the OTP boxes must be there.
+    if (await page.locator('input[id^="otp-"], input[autocomplete="one-time-code"]').first().isVisible().catch(() => false)) return true;
+    // Sent back to another page: the portal does not allow the OTP page now.
+    if (!page.url().includes(OTP_PAGE_PATH)) return false;
+    await gotoWithRecovery(page, new URL(OTP_PAGE_PATH, page.url()).href, { attempts: 3 });
+    await page.waitForTimeout(1_500).catch(() => {});
+    return onOtpPage();
+  };
   try {
   while (!page.isClosed() && Date.now() < deadline) {
     if (!await waitForPortalNoticesClosed(page, 2_000)) {
@@ -3123,12 +3372,49 @@ export async function waitForAuthenticationOutcome(page, afterOtp = false, timeo
 
     const now = Date.now();
     const notices = await readPortalNotifications(page);
-    const limitNotice = notices.find((text) => OTP_LIMIT_PATTERN.test(text));
-    if (!afterOtp && (limitNotice || otpLimitAnswer)) {
-      const reason = `This number has reached the portal's OTP limit ("${(limitNotice || otpLimitAnswer).replace(/^sign\s*in failed\s*/i, "").slice(0, 120)}")`;
-      log.error(`${reason}. Not pressing Sign In again: each try asks for another OTP and can make the block longer. Sign in again from the panel after the portal's time window.`);
-      sendToPanel({ type: "problem", reason, page: "Sign in" });
-      return "otp-limit";
+    oldNotices = oldNotices.filter((text) => notices.includes(text));
+    const answer = api.answer;
+    if (!afterOtp && answer) {
+      api.answer = null;
+      if (answer.status >= 200 && answer.status < 300 && !otpSentAt) {
+        otpSentAt = now;
+        lastActivity = now;
+      }
+    }
+    if (!afterOtp && !otpSentAt && !failure) {
+      let found = answer && answer.status !== 200 ? classifySignInFailure(answer.text, answer.status) : null;
+      let message = found ? answer.text : "";
+      if (!found) {
+        message = notices.find((text) => !oldNotices.includes(text) && classifySignInFailure(text)) || "";
+        found = message ? classifySignInFailure(message) : null;
+      }
+      message = message.replace(/\s+/g, " ").trim().slice(0, 160);
+      if (found) {
+        failure = { ...found, message, at: now, retryAt: now, otpCheck: null };
+        if (found.kind === "limit") {
+          const reason = `This number has reached the portal's OTP limit ("${message.replace(/^sign\s*in failed\s*/i, "").slice(0, 120) || "Too many requests"}")`;
+          log.error(`${reason}. Not pressing Sign In again: each try asks for another OTP and can make the block longer. Sign in again from the panel after the portal's time window.`);
+          sendToPanel({ type: "problem", reason, page: "Sign in" });
+          return "otp-limit";
+        }
+        if (found.kind === "credentials") {
+          credentialFailures += 1;
+          if (credentialFailures >= 2) {
+            const reason = "The portal refused the contact number or password twice (\"Invalid credentials\"). Check them in the panel";
+            log.error(`${reason}. Not pressing Sign In again.`);
+            sendToPanel({ type: "problem", reason, page: "Sign in" });
+            return "bad-credentials";
+          }
+          failure.retryAt = now + 5_000;
+          log.warn("The portal says \"Invalid credentials\". Trying once more; if it says so again, the account stops.");
+        } else if (found.kind === "wait") {
+          failure.retryAt = now + found.waitMs + 1_000;
+          log.waiting(`Portal: "${message}". Pressing Sign In again in ${Math.ceil(found.waitMs / 1000)}s, not earlier.`);
+        } else {
+          failure.retryAt = now + 15_000 + Math.floor(Math.random() * 10_000);
+          log.warn(`Portal: "${message}". The sign-in failed at the portal (${failedRetries + 1} of ${MAX_FAILED_SIGN_IN_RETRIES}).`);
+        }
+      }
     }
     if (!afterOtp && !otpSentAt && notices.some((text) => OTP_SENT_PATTERN.test(text))) {
       otpSentAt = now;
@@ -3138,34 +3424,56 @@ export async function waitForAuthenticationOutcome(page, afterOtp = false, timeo
     if (!afterOtp && otpSentAt && !triedOtpPageDirectly && now - otpSentAt >= OTP_SENT_BUT_STUCK_MS && !otpPageVisible) {
       triedOtpPageDirectly = true;
       log.warn("The portal sent the OTP but did not open the OTP page. Opening the OTP page directly.");
-      const origin = new URL(page.url()).origin;
-      await gotoWithRecovery(page, `${origin}${OTP_PAGE_PATH}`, { attempts: 3 });
-      await page.waitForTimeout(1_500).catch(() => {});
-      const textAfter = await page.locator("body").innerText({ timeout: 2_000 }).catch(() => "");
-      if (await isOtpPageVisible(page, textAfter)) {
+      if (await openOtpPage()) {
         log.success("OTP page opened. Enter the OTP you received.");
         return "otp";
       }
       log.warn("The OTP page did not open directly. Enter the OTP if an input appears, or click Sign In Now again in the browser.");
     }
 
-    // Seen live (19 Nov 2026, as booking opened): sign-in_v2 fails after 5-11s
-    // and the portal shows "Sign in failed — Internal Server Error". Nothing
-    // was sent, so Sign In Now is clicked again after 15-25s (a random gap so
-    // several accounts do not retry together), once Cloudflare allows it.
-    if (!afterOtp && !otpSentAt) {
-      const failure = notices.find((text) => SIGN_IN_FAILED_PATTERN.test(text));
-      if (failure && !signInFailedAt) {
-        signInFailedAt = now;
-        retryAfterMs = 15_000 + Math.floor(Math.random() * 10_000);
-        log.warn(`Portal: "${failure}". The server is overloaded; trying Sign In again in ${Math.round(retryAfterMs / 1000)}s (${failedRetries + 1} of ${MAX_FAILED_SIGN_IN_RETRIES}).`);
+    // A failed sign-in. Seen live (3 Dec 2026): the OTP can arrive although the
+    // portal answered with an error, and another Sign In click makes that OTP
+    // useless and uses up one more of the day's OTPs. So the panel is asked for
+    // the OTP first, and Sign In is pressed again only when none came.
+    if (!afterOtp && otpSentAt && failure) {
+      endOtpCheck();
+      failure = null;
+    }
+    if (!afterOtp && failure) {
+      if (failedRetries < MAX_FAILED_SIGN_IN_RETRIES) deadline = Math.max(deadline, now + 2 * 60_000);
+      if (failure.kind === "server" && otpProvider && api.sentAt !== null && !failure.otpCheck) {
+        failure.otpCheck = { abort: new AbortController(), none: false };
+        otpProvider.request({ afterError: true });
+        log.action(`Sign in failed, but the OTP may still have been sent. Checking for it before pressing Sign In again${otpProvider.smsLinked ? "" : " (the panel asks whether it came)"}.`);
+        if (prompts && !otpProvider.smsLinked) void askWhetherOtpCame(prompts, failure.otpCheck);
       }
-      if (signInFailedAt && now - signInFailedAt >= retryAfterMs && failedRetries < MAX_FAILED_SIGN_IN_RETRIES) {
+      if (failure.otpCheck && otpProvider?.peek?.()) {
+        endOtpCheck();
+        log.step("OTP", "The OTP came although sign-in showed an error; opening the OTP page");
+        if (await openOtpPage()) return "otp";
+        log.warn("The portal did not open its OTP page for this sign-in, so this OTP cannot be used. Signing in again.");
+        otpProvider.take();
+        if (!await page.locator('input[type="password"]').first().isVisible().catch(() => false)) {
+          await openInsideApp(page, "/signin");
+          await page.waitForTimeout(2_000).catch(() => {});
+        }
+        if (!await page.locator('input[type="password"]').first().isVisible().catch(() => false)) {
+          await gotoWithRecovery(page, new URL("/signin", page.url()).href, { attempts: 3 });
+        }
+        return "sign-in-again";
+      }
+      const otpRuledOut = !failure.otpCheck || failure.otpCheck.none ||
+        (now - failure.at >= OTP_AFTER_ERROR_WAIT_MS && (otpProvider?.smsLinked || !prompts));
+      if (otpRuledOut && now >= failure.retryAt && !api.pending && failedRetries < MAX_FAILED_SIGN_IN_RETRIES) {
         const signInButton = page.locator('button, [role="button"], input[type="submit"]').filter({ hasText: /sign\s*in\s*now/i }).first();
         if (await signInButton.isVisible().catch(() => false) && await signInButton.isEnabled().catch(() => false)) {
           failedRetries += 1;
-          signInFailedAt = 0;
-          log.step("Sign In", `Clicking Sign In Now again after a server error (${failedRetries} of ${MAX_FAILED_SIGN_IN_RETRIES})`);
+          log.step("Sign In", `Clicking Sign In Now again (${failedRetries} of ${MAX_FAILED_SIGN_IN_RETRIES})`);
+          endOtpCheck();
+          failure = null;
+          oldNotices = notices;
+          api.sentAt = null;
+          api.answer = null;
           await clickPortalControl(page, signInButton, { timeout: 5_000 });
           lastActivity = Date.now();
           await page.waitForTimeout(1_000).catch(() => {});
@@ -3179,7 +3487,7 @@ export async function waitForAuthenticationOutcome(page, afterOtp = false, timeo
     if (now - lastTroubleCheck >= 5_000) {
       lastTroubleCheck = now;
       const trouble = await detectServerTrouble(page);
-      if (trouble) {
+      if (trouble && !(failure && trouble.scope === "toast")) {
         await waitOutServerTrouble(page, { reason: "signing in" });
         lastActivity = Date.now();
         deadline = Math.max(deadline, Date.now() + 2 * 60_000);
@@ -3187,15 +3495,15 @@ export async function waitForAuthenticationOutcome(page, afterOtp = false, timeo
       }
     }
 
-    // Nothing happened for a long time after Sign In: click it once more.
-    if (!afterOtp && !otpSentAt && reclicks < MAX_SIGN_IN_RECLICKS && now - lastActivity >= SIGN_IN_SILENCE_BEFORE_RECLICK_MS) {
-      const signInButton = page.locator('button, [role="button"], input[type="submit"]').filter({ hasText: /sign\s*in\s*now/i }).first();
-      if (await signInButton.isVisible().catch(() => false) && await signInButton.isEnabled().catch(() => false)) {
-        reclicks += 1;
-        log.warn(`No answer from the portal ${Math.round((now - lastActivity) / 1000)}s after Sign In. Clicking Sign In Now again (${reclicks} of ${MAX_SIGN_IN_RECLICKS}).`);
-        await clickPortalControl(page, signInButton, { timeout: 5_000 });
-      }
-      lastActivity = Date.now();
+    // Nothing happened for a long time after Sign In: treat it as failed. Never
+    // while the portal is still answering (seen live: up to 2 minutes).
+    const stillAnswering = api.pending && now - api.sentAt < 4 * 60_000;
+    if (!afterOtp && !otpSentAt && !failure && !stillAnswering && silentTries < MAX_SIGN_IN_RECLICKS && now - lastActivity >= SIGN_IN_SILENCE_BEFORE_RECLICK_MS) {
+      silentTries += 1;
+      api.pending = false;
+      log.warn(`No answer from the portal ${Math.round((now - lastActivity) / 1000)}s after Sign In.`);
+      failure = { kind: "server", message: "no answer", at: now, retryAt: now, otpCheck: null };
+      lastActivity = now;
     }
     if (!sawAlert && await page.getByRole("alert").isVisible().catch(() => false)) {
       console.warn("The portal displayed an authentication alert. Resolve it in the browser; the helper is waiting for the next page state.");
@@ -3212,7 +3520,7 @@ export async function waitForAuthenticationOutcome(page, afterOtp = false, timeo
     await page.waitForTimeout(300).catch(() => {});
   }
   } finally {
-    page.off("response", onSignInAnswer);
+    endOtpCheck();
   }
   return "closed";
 }
@@ -3321,7 +3629,7 @@ export async function detectPortalPage(page) {
   }
   // Seen live: outside booking hours a short 403 page that only says
   // "Appointment booking shall remain open from 12:00 Noon ...".
-  if (text.length < 700 && /appointment booking shall remain open from/i.test(text) && !/take your appointment|sign in/i.test(text)) {
+  if (text.length < 700 && /appointment booking shall remain open from/i.test(text) && !/take your appointment|sign in|next step/i.test(text)) {
     return result("portal-closed");
   }
 
@@ -3374,6 +3682,7 @@ export async function detectPortalPage(page) {
 }
 
 export async function runGuidedBookingFlow(page, prompts, credentials = null, flowOptions = {}) {
+  trackPortalCalls(page);
   await unblockInspectAndPaste(page);
   await dismissPortalNotices(page);
 
@@ -3452,7 +3761,13 @@ export async function runGuidedBookingFlow(page, prompts, credentials = null, fl
           "Credentials are filled. Complete CAPTCHA and click Sign In in the browser (or press Enter when done): ",
         );
       } else {
-        authOutcome = await waitForAuthenticationOutcome(page);
+        authOutcome = await waitForAuthenticationOutcome(page, false, undefined, { prompts });
+        for (let again = 0; authOutcome === "sign-in-again" && again < 2; again += 1) {
+          await waitForPortalStep(page, "sign-in page", [{ locator: page.locator('input[type="password"]'), state: "visible" }]);
+          loginResult = await fillAndSubmitLogin(page, credentials);
+          if (!loginResult.submitted) break;
+          authOutcome = await waitForAuthenticationOutcome(page, false, undefined, { prompts });
+        }
       }
 
       if (authOutcome === "otp") {
@@ -3538,6 +3853,9 @@ export async function runGuidedBookingFlow(page, prompts, credentials = null, fl
     }
   }
 
+  if (await continueIfLaterStep(page, prompts, flowOptions)) {
+    return;
+  }
   if (!await isWebfileStepReady(page)) {
     const uploadReady = await waitForPortalStep(page, "Webfile upload", [
       { locator: page.locator(FILE_INPUT_SELECTOR).first(), state: "attached" },
@@ -3576,6 +3894,10 @@ export async function runGuidedBookingFlow(page, prompts, credentials = null, fl
   let attemptLimit = MAX_UPLOAD_ATTEMPTS;
   let redidConfirm = false;
   for (let attempt = 1; attempt <= attemptLimit; attempt += 1) {
+    if (await waitForUploadStatus(page)) {
+      uploadResult = UPLOAD_MOVED_ON;
+      break;
+    }
     const pageText = await page.locator("body").innerText({ timeout: 3_000 }).catch(() => "");
     const plan = planApplicantUploads(applicants, pageText);
     if (plan.primaryOnPortal) {
@@ -3623,6 +3945,11 @@ export async function runGuidedBookingFlow(page, prompts, credentials = null, fl
     } else {
       break;
     }
+  }
+  if (uploadResult === UPLOAD_MOVED_ON) {
+    const next = await detectPortalPage(page);
+    log.step("Current Page", `${next.label}: the Webfiles are already on the portal; continuing from here`);
+    return continueBookingFrom(page, prompts, RESUMABLE_PAGES.has(next.key) ? next.key : "mission", flowOptions);
   }
   if (uploadResult === FILE_ALREADY_UPLOADED) {
     return resumeSavedBooking(page, prompts, flowOptions);
@@ -3702,7 +4029,7 @@ export function findUrlInObject(obj) {
 
 export async function handlePaymentPage(page, prompts = null, options = {}) {
   log.step("Current Page", "Payment");
-  log.info("Reached payment selection step. Preparing DigiPay (DGePay) link extraction without opening the session.");
+  log.info("Reached the payment step: choosing DGePay and Continue Payment. You make the payment yourself.");
 
   await dismissPortalNotices(page).catch(() => {});
 
@@ -3761,11 +4088,20 @@ export async function handlePaymentPage(page, prompts = null, options = {}) {
   try {
     // 3. Find and click "Pay with DGePay" to select DigiPay
     const buttonTimeout = typeof options.buttonTimeout === "number" ? options.buttonTimeout : 8_000;
+    // Seen live: Continue Payment appeared 25s after the page (the amount was
+    // still loading), and the payment link took another 29s.
+    const waitForControl = async (locator, state) => {
+      const started = Date.now();
+      do {
+        if (await locator.waitFor({ state, timeout: buttonTimeout }).then(() => true).catch(() => false)) return true;
+      } while (!page.isClosed() && isPortalAnswering(page) && Date.now() - started < 3 * 60_000);
+      return false;
+    };
     const dgePayButton = page.locator('button, [role="button"]').filter({
       hasText: /pay with dgepay|dgepay|digipay/i,
     }).first();
 
-    const dgePayFound = await dgePayButton.waitFor({ state: "attached", timeout: buttonTimeout }).then(() => true).catch(() => false);
+    const dgePayFound = await waitForControl(dgePayButton, "attached");
     if (dgePayFound) {
       log.info("Waiting for DigiPay button to become ready...");
       const readyDeadline = Date.now() + 45_000;
@@ -3795,7 +4131,7 @@ export async function handlePaymentPage(page, prompts = null, options = {}) {
       hasText: /continue payment|continue/i,
     }).last();
 
-    const btnFound = await continuePayBtn.waitFor({ state: "visible", timeout: buttonTimeout }).then(() => true).catch(() => false);
+    const btnFound = await waitForControl(continuePayBtn, "visible");
     if (btnFound) {
       const clickDeadline = Date.now() + 30_000;
       while (Date.now() < clickDeadline && !page.isClosed()) {
@@ -3815,7 +4151,7 @@ export async function handlePaymentPage(page, prompts = null, options = {}) {
     // 6. Wait for paymentUrl to be captured only if a payment button was clicked
     if (btnFound || dgePayFound) {
       log.info("Waiting for payment link to be generated and intercepted...");
-      const captureDeadline = Date.now() + 45_000;
+      const captureDeadline = Date.now() + 3 * 60_000;
       while (!paymentUrl && Date.now() < captureDeadline && !page.isClosed()) {
         await page.waitForTimeout(300).catch(() => {});
       }
