@@ -1,0 +1,737 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>IVAC User Portal</title>
+<style>
+  :root {
+    --bg: #f4f6f9;
+    --surface: #ffffff;
+    --surface-2: #f8fafc;
+    --ink: #0f172a;
+    --muted: #64748b;
+    --line: #e2e8f0;
+    --accent: #0f5c4d;
+    --accent-hover: #0a4439;
+    --accent-soft: #e6f4f1;
+    --ok: #15803d;
+    --ok-bg: #dcfce7;
+    --warn: #b45309;
+    --warn-bg: #fef3c7;
+    --bad: #b91c1c;
+    --bad-bg: #fee2e2;
+    --radius: 12px;
+    --shadow: 0 2px 10px rgba(15, 23, 42, .06);
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    font: 14px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    background: var(--bg);
+    color: var(--ink);
+    min-height: 100vh;
+  }
+  [hidden] { display: none !important; }
+  button {
+    font: inherit;
+    cursor: pointer;
+    border-radius: 8px;
+    border: 1px solid var(--line);
+    background: var(--surface);
+    color: var(--ink);
+    padding: 8px 14px;
+    font-weight: 600;
+    transition: .15s ease;
+  }
+  button:hover:not(:disabled) { border-color: #cbd5e1; background: var(--surface-2); }
+  button:disabled { opacity: .55; cursor: not-allowed; }
+  button.primary {
+    background: var(--accent);
+    color: #fff;
+    border-color: var(--accent);
+  }
+  button.primary:hover:not(:disabled) { background: var(--accent-hover); }
+  button.danger { color: var(--bad); border-color: #fecaca; background: #fff; }
+  button.danger:hover:not(:disabled) { background: var(--bad-bg); }
+  button.sm { padding: 5px 11px; font-size: 12.5px; }
+  input[type="text"], input[type="password"], input[type="file"] {
+    width: 100%;
+    padding: 9px 11px;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    font: inherit;
+    background: var(--surface);
+    color: var(--ink);
+  }
+  input:focus { outline: 2px solid color-mix(in srgb, var(--accent) 28%, transparent); border-color: var(--accent); }
+
+  /* Login View */
+  .login-wrap {
+    min-height: 100vh;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 24px;
+  }
+  .login-card {
+    width: 100%;
+    max-width: 400px;
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: 16px;
+    padding: 28px;
+    box-shadow: var(--shadow);
+  }
+  .login-brand {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin-bottom: 18px;
+  }
+  .brand-badge {
+    width: 38px;
+    height: 38px;
+    border-radius: 10px;
+    background: var(--accent);
+    color: #fff;
+    display: grid;
+    place-items: center;
+    font-weight: 800;
+    font-size: 16px;
+  }
+  .login-card h1 { margin: 0; font-size: 19px; }
+  .login-card p { margin: 4px 0 0; color: var(--muted); font-size: 13px; }
+  .field { margin-bottom: 14px; }
+  .field label { display: block; font-size: 12.5px; font-weight: 600; margin-bottom: 5px; color: var(--ink); }
+  .hint { font-size: 12px; color: var(--muted); margin-top: 4px; }
+  .err-box {
+    margin-bottom: 12px;
+    padding: 9px 12px;
+    border-radius: 8px;
+    background: var(--bad-bg);
+    color: var(--bad);
+    font-size: 13px;
+    font-weight: 600;
+  }
+
+  /* Side-Panel Workspace */
+  .app-layout {
+    display: grid;
+    grid-template-columns: 250px 1fr;
+    min-height: 100vh;
+  }
+  .sidebar {
+    background: var(--surface);
+    border-right: 1px solid var(--line);
+    padding: 20px 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 18px;
+  }
+  .side-brand {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 0 6px;
+  }
+  .side-brand h2 { margin: 0; font-size: 16px; }
+  .side-user {
+    background: var(--accent-soft);
+    color: var(--accent);
+    border-radius: 10px;
+    padding: 10px 12px;
+    font-weight: 700;
+    font-size: 13px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+  .nav-list {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .nav-btn {
+    width: 100%;
+    text-align: left;
+    border: 1px solid transparent;
+    background: transparent;
+    padding: 10px 12px;
+    border-radius: 9px;
+    font-weight: 600;
+    color: var(--muted);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+  .nav-btn:hover { background: var(--surface-2); color: var(--ink); }
+  .nav-btn.active {
+    background: var(--accent-soft);
+    color: var(--accent);
+    border-color: color-mix(in srgb, var(--accent) 22%, transparent);
+  }
+  .side-footer { margin-top: auto; display: flex; flex-direction: column; gap: 8px; }
+  .conn-line { font-size: 12px; color: var(--muted); padding: 0 6px; display: flex; align-items: center; gap: 6px; }
+  .dot { width: 8px; height: 8px; border-radius: 999px; background: #94a3b8; display: inline-block; }
+  .dot.on { background: #22c55e; }
+
+  .main {
+    padding: 26px 28px;
+    max-width: 980px;
+    width: 100%;
+  }
+  .page-hd {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+    margin-bottom: 18px;
+  }
+  .page-hd h1 { margin: 0; font-size: 21px; }
+  .page-hd p { margin: 2px 0 0; color: var(--muted); font-size: 13px; }
+
+  .card {
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    padding: 18px;
+    box-shadow: var(--shadow);
+    margin-bottom: 14px;
+  }
+  .profile-hd {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+    margin-bottom: 10px;
+  }
+  .profile-title { font-size: 16px; font-weight: 700; margin: 0; }
+  .profile-meta { font-size: 12.5px; color: var(--muted); margin-top: 2px; }
+  .status-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 10px;
+    border-radius: 999px;
+    font-size: 12px;
+    font-weight: 700;
+    background: var(--surface-2);
+    color: var(--muted);
+    border: 1px solid var(--line);
+  }
+  .status-pill.running, .status-pill.starting { background: #e0f2fe; color: #0369a1; border-color: #bae6fd; }
+  .status-pill.needs-otp, .status-pill.scheduled { background: var(--warn-bg); color: var(--warn); border-color: #fde68a; }
+  .status-pill.payment, .status-pill.done { background: var(--ok-bg); color: var(--ok); border-color: #bbf7d0; }
+  .status-pill.error { background: var(--bad-bg); color: var(--bad); border-color: #fecaca; }
+
+  .status-detail {
+    padding: 10px 12px;
+    background: var(--surface-2);
+    border: 1px solid var(--line);
+    border-radius: 9px;
+    font-size: 13px;
+    margin-bottom: 10px;
+  }
+  .docs-row { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
+  .doc-tag {
+    background: var(--surface-2);
+    border: 1px solid var(--line);
+    border-radius: 999px;
+    padding: 3px 10px;
+    font-size: 12px;
+    font-weight: 600;
+  }
+  .doc-tag.primary { background: var(--accent-soft); color: var(--accent); border-color: color-mix(in srgb, var(--accent) 25%, transparent); }
+
+  .otp-panel {
+    padding: 12px;
+    border-radius: 10px;
+    background: #fffbeb;
+    border: 1.5px solid #f59e0b;
+    margin-bottom: 10px;
+    display: flex;
+    gap: 8px;
+    align-items: center;
+    flex-wrap: wrap;
+  }
+  .otp-panel input { max-width: 170px; font-weight: 700; letter-spacing: 2px; }
+  .pay-panel {
+    padding: 12px;
+    border-radius: 10px;
+    background: #f0fdf4;
+    border: 1.5px solid #22c55e;
+    margin-bottom: 10px;
+  }
+  .pay-row { display: flex; gap: 8px; margin-top: 8px; }
+  .pay-row input { font-family: monospace; font-size: 12px; }
+
+  .card-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+  .form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+  .pdf-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-top: 6px; }
+  .empty-box {
+    text-align: center;
+    padding: 36px 20px;
+    color: var(--muted);
+  }
+
+  .toast-stack {
+    position: fixed;
+    right: 18px;
+    bottom: 18px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    z-index: 99;
+  }
+  .toast {
+    background: #0f172a;
+    color: #fff;
+    padding: 10px 14px;
+    border-radius: 9px;
+    font-size: 13px;
+    font-weight: 600;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, .2);
+  }
+  .toast.ok { background: #14532d; }
+  .toast.err { background: #7f1d1d; }
+
+  @media (max-width: 780px) {
+    .app-layout { grid-template-columns: 1fr; }
+    .sidebar { border-right: 0; border-bottom: 1px solid var(--line); }
+    .form-grid, .pdf-grid { grid-template-columns: 1fr; }
+  }
+</style>
+</head>
+<body>
+
+<!-- Login Screen -->
+<div class="login-wrap" id="loginView">
+  <div class="login-card">
+    <div class="login-brand">
+      <div class="brand-badge">IV</div>
+      <div>
+        <h1>IVAC User Portal</h1>
+        <p>Sign in to upload your Webfile PDFs and track live status</p>
+      </div>
+    </div>
+    <div class="err-box" id="loginError" hidden></div>
+    <form id="loginForm">
+      <div class="field">
+        <label for="loginUsername">Username</label>
+        <input id="loginUsername" type="text" required autocomplete="username" placeholder="Enter your username">
+      </div>
+      <div class="field">
+        <label for="loginPassword">Password</label>
+        <input id="loginPassword" type="password" required autocomplete="current-password" placeholder="Enter your password">
+      </div>
+      <button type="submit" class="primary" id="loginSubmitBtn" style="width:100%;">Sign In</button>
+    </form>
+  </div>
+</div>
+
+<!-- Side-Panel Workspace -->
+<div class="app-layout" id="appView" hidden>
+  <aside class="sidebar">
+    <div class="side-brand">
+      <div class="brand-badge">IV</div>
+      <div>
+        <h2>User Portal</h2>
+        <div class="hint" style="margin:0;">Upload &amp; Live Status</div>
+      </div>
+    </div>
+    <div class="side-user">
+      <span id="sidebarUsername">@user</span>
+      <span style="font-size:11px; opacity:.85;" id="sidebarCount">0 profiles</span>
+    </div>
+    <nav class="nav-list" aria-label="User navigation">
+      <button type="button" class="nav-btn active" data-tab="profiles">
+        <span>My Profiles</span>
+        <span id="navCountBadge">0</span>
+      </button>
+      <button type="button" class="nav-btn" data-tab="add">
+        <span>+ Upload / Add Profile</span>
+      </button>
+    </nav>
+    <div class="side-footer">
+      <div class="conn-line">
+        <span class="dot" id="connDot"></span>
+        <span id="connText">Connecting…</span>
+      </div>
+      <button type="button" id="logoutBtn">Sign Out</button>
+    </div>
+  </aside>
+
+  <main class="main">
+    <!-- Tab 1: My Profiles & Status -->
+    <section id="tabProfiles">
+      <div class="page-hd">
+        <div>
+          <h1>My Profiles &amp; Status</h1>
+          <p>View your uploaded Webfile profiles and what is currently happening.</p>
+        </div>
+        <button type="button" class="primary" id="goToAddBtn">+ Add New Profile</button>
+      </div>
+      <div id="profilesList"></div>
+    </section>
+
+    <!-- Tab 2: Add / Edit Profile -->
+    <section id="tabAdd" hidden>
+      <div class="page-hd">
+        <div>
+          <h1 id="formTitle">Upload / Add Profile</h1>
+          <p id="formSubtitle">Add your IVAC login details and Webfile PDFs (max 4 files, up to 500 KB each).</p>
+        </div>
+        <button type="button" id="cancelFormBtn">← Back to Profiles</button>
+      </div>
+
+      <div class="card">
+        <div class="err-box" id="formError" hidden></div>
+        <form id="profileForm">
+          <div class="form-grid">
+            <div class="field">
+              <label for="profName">Profile Name</label>
+              <input id="profName" type="text" required placeholder="e.g. family-1" pattern="[A-Za-z0-9][A-Za-z0-9 _-]{0,39}">
+              <div class="hint">Letters, numbers, spaces, - or _.</div>
+            </div>
+            <div class="field">
+              <label for="profNumber">IVAC Mobile Number</label>
+              <input id="profNumber" type="text" required placeholder="01XXXXXXXXX" pattern="01\d{9}">
+              <div class="hint">11-digit BD mobile number starting with 01.</div>
+            </div>
+          </div>
+          <div class="field">
+            <label for="profPassword">IVAC Portal Password</label>
+            <input id="profPassword" type="password" placeholder="Enter IVAC account password">
+            <div class="hint" id="passwordHint">Required for new profiles. Leave blank while editing to keep existing password.</div>
+          </div>
+
+          <div class="field">
+            <label>Webfile PDFs (Primary + up to 3 Companions)</label>
+            <div class="pdf-grid">
+              <div>
+                <label for="pdf1" style="font-weight:600; font-size:12px;">01 Primary PDF *</label>
+                <input id="pdf1" type="file" accept=".pdf,application/pdf">
+              </div>
+              <div>
+                <label for="pdf2" style="font-weight:600; font-size:12px;">02 Companion PDF</label>
+                <input id="pdf2" type="file" accept=".pdf,application/pdf">
+              </div>
+              <div>
+                <label for="pdf3" style="font-weight:600; font-size:12px;">03 Companion PDF</label>
+                <input id="pdf3" type="file" accept=".pdf,application/pdf">
+              </div>
+              <div>
+                <label for="pdf4" style="font-weight:600; font-size:12px;">04 Companion PDF</label>
+                <input id="pdf4" type="file" accept=".pdf,application/pdf">
+              </div>
+            </div>
+            <div class="hint" id="pdfHint">Upload at least the Primary Webfile PDF (max 500 KB per PDF).</div>
+          </div>
+
+          <div style="display:flex; gap:10px; margin-top:16px;">
+            <button type="submit" class="primary" id="saveProfileBtn">Save &amp; Upload</button>
+            <button type="button" id="resetFormBtn">Clear</button>
+          </div>
+        </form>
+      </div>
+    </section>
+  </main>
+</div>
+
+<div class="toast-stack" id="toastStack"></div>
+
+<script>
+(() => {
+  const $ = (s, root = document) => root.querySelector(s);
+  const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;", "'": "&#39;" }[c]));
+
+  const STATUS_LABELS = {
+    idle: "Ready (Waiting for Admin)",
+    scheduled: "Queued",
+    starting: "Starting…",
+    running: "In Progress",
+    "needs-otp": "Waiting for OTP",
+    payment: "Payment Link Ready",
+    done: "Completed",
+    error: "Stopped / Error",
+    stopped: "Stopped",
+  };
+
+  let currentUser = null;
+  let profiles = new Map();
+  let editingName = null;
+  let sse = null;
+
+  function toast(text, type = "ok", ms = 3200) {
+    const el = document.createElement("div");
+    el.className = `toast ${type}`;
+    el.textContent = text;
+    $("#toastStack").appendChild(el);
+    setTimeout(() => el.remove(), ms);
+  }
+
+  async function api(method, url, body) {
+    const headers = { "x-ivac-panel": "1" };
+    let payload = body;
+    if (body && !(body instanceof FormData)) {
+      headers["content-type"] = "application/json";
+      payload = JSON.stringify(body);
+    }
+    const res = await fetch(url, { method, headers, body: payload });
+    const data = await res.json().catch(() => ({ ok: false, error: res.statusText }));
+    if (!res.ok || data.ok === false) {
+      throw new Error(data.error || `Request failed (${res.status})`);
+    }
+    return data;
+  }
+
+  function showTab(tab) {
+    const isAdd = tab === "add";
+    $("#tabProfiles").hidden = isAdd;
+    $("#tabAdd").hidden = !isAdd;
+    document.querySelectorAll(".nav-btn").forEach((b) => b.classList.toggle("active", b.dataset.tab === tab));
+  }
+
+  function resetForm() {
+    editingName = null;
+    $("#profileForm").reset();
+    $("#formTitle").textContent = "Upload / Add Profile";
+    $("#formSubtitle").textContent = "Add your IVAC login details and Webfile PDFs (max 4 files, up to 500 KB each).";
+    $("#profName").disabled = false;
+    $("#profPassword").required = true;
+    $("#formError").hidden = true;
+  }
+
+  function startEdit(name) {
+    const p = profiles.get(name);
+    if (!p) return;
+    editingName = name;
+    $("#formTitle").textContent = `Update Profile — ${name}`;
+    $("#formSubtitle").textContent = "Update contact number, password, or replace Webfile PDFs.";
+    $("#profName").value = p.name;
+    $("#profName").disabled = true;
+    $("#profNumber").value = p.contactNumber || "";
+    $("#profPassword").value = "";
+    $("#profPassword").required = false;
+    $("#formError").hidden = true;
+    showTab("add");
+  }
+
+  function renderProfiles() {
+    const list = [...profiles.values()];
+    $("#sidebarCount").textContent = `${list.length} profile${list.length === 1 ? "" : "s"}`;
+    $("#navCountBadge").textContent = String(list.length);
+
+    const container = $("#profilesList");
+    if (list.length === 0) {
+      container.innerHTML = `<div class="card empty-box">No profiles uploaded yet. Click <b>+ Add New Profile</b> to upload your Webfile PDFs.</div>`;
+      return;
+    }
+
+    container.innerHTML = list.map((p) => {
+      const state = p.state || "idle";
+      const label = STATUS_LABELS[state] || state;
+      const stepLine = p.step
+        ? `${esc(p.step)}${p.detail ? ` — ${esc(p.detail)}` : ""}`
+        : (state === "idle" ? "Files uploaded. Waiting to be started by Admin." : label);
+      const docsHtml = (p.docs || []).map((d, i) =>
+        `<span class="doc-tag ${d.primary ? "primary" : ""}">${d.primary ? "★ Primary" : `0${i + 1}`}: ${esc(d.file.replace(/^\d{2}\s+/, ""))}</span>`
+      ).join("");
+
+      const otpHtml = p.needsOtp ? `
+        <div class="otp-panel" data-otp-for="${esc(p.name)}">
+          <span style="font-weight:700; color:#92400e;">OTP Requested (sent to ${esc(p.contact || "")}):</span>
+          <input type="text" class="otpInput" inputmode="numeric" maxlength="8" placeholder="Enter OTP">
+          <button type="button" class="primary sm otpSubmitBtn">Submit OTP</button>
+        </div>` : "";
+
+      const payHtml = p.paymentUrl ? `
+        <div class="pay-panel">
+          <b style="color:#166534;">💳 DigiPay Payment Link Ready</b>
+          <div class="pay-row">
+            <input type="text" readonly value="${esc(p.paymentUrl)}">
+            <button type="button" class="primary sm copyPayBtn" data-url="${esc(p.paymentUrl)}">Copy Link</button>
+          </div>
+        </div>` : "";
+
+      return `
+        <article class="card" data-profile="${esc(p.name)}">
+          <div class="profile-hd">
+            <div>
+              <h3 class="profile-title">${esc(p.name)}</h3>
+              <div class="profile-meta">Mobile: ${esc(p.contact || "")} • ${(p.docs || []).length} PDF(s)</div>
+            </div>
+            <span class="status-pill ${esc(state)}">${esc(label)}</span>
+          </div>
+          <div class="status-detail"><b>Current Status:</b> ${stepLine}</div>
+          <div class="docs-row">${docsHtml || '<span class="hint">No PDFs</span>'}</div>
+          ${otpHtml}
+          ${payHtml}
+          <div class="card-actions">
+            <button type="button" class="sm editBtn" data-name="${esc(p.name)}" ${p.active ? "disabled" : ""}>Update Files</button>
+            <button type="button" class="sm danger deleteBtn" data-name="${esc(p.name)}" ${p.active ? "disabled" : ""}>Delete</button>
+          </div>
+        </article>`;
+    }).join("");
+
+    container.querySelectorAll(".editBtn").forEach((b) => {
+      b.onclick = () => startEdit(b.dataset.name);
+    });
+    container.querySelectorAll(".deleteBtn").forEach((b) => {
+      b.onclick = async () => {
+        const name = b.dataset.name;
+        if (!confirm(`Delete profile "${name}" and its uploaded PDFs?`)) return;
+        try {
+          await api("DELETE", `/api/user/accounts/${encodeURIComponent(name)}`);
+          profiles.delete(name);
+          renderProfiles();
+          toast(`Deleted ${name}`, "ok");
+        } catch (err) {
+          toast(err.message, "err");
+        }
+      };
+    });
+    container.querySelectorAll(".otpSubmitBtn").forEach((b) => {
+      b.onclick = async () => {
+        const box = b.closest(".otp-panel");
+        const name = box.dataset.otpFor;
+        const code = box.querySelector(".otpInput").value.trim();
+        if (!code) return toast("Enter the OTP code.", "err");
+        try {
+          await api("POST", `/api/user/accounts/${encodeURIComponent(name)}/otp`, { code });
+          toast(`OTP sent for ${name}`, "ok");
+        } catch (err) {
+          toast(err.message, "err");
+        }
+      };
+    });
+    container.querySelectorAll(".copyPayBtn").forEach((b) => {
+      b.onclick = () => {
+        navigator.clipboard.writeText(b.dataset.url);
+        b.textContent = "Copied!";
+        setTimeout(() => { b.textContent = "Copy Link"; }, 2000);
+      };
+    });
+  }
+
+  function connectEvents() {
+    if (sse) sse.close();
+    sse = new EventSource("/api/user/events");
+    sse.onopen = () => {
+      $("#connDot").classList.add("on");
+      $("#connText").textContent = "Live Updates On";
+    };
+    sse.onerror = () => {
+      $("#connDot").classList.remove("on");
+      $("#connText").textContent = "Reconnecting…";
+    };
+    sse.onmessage = (evt) => {
+      try {
+        const msg = JSON.parse(evt.data);
+        if (msg.type === "account" && msg.account) {
+          profiles.set(msg.account.name, msg.account);
+          renderProfiles();
+        } else if (msg.type === "account-deleted" && msg.name) {
+          profiles.delete(msg.name);
+          renderProfiles();
+        }
+      } catch {}
+    };
+  }
+
+  async function loadUserState() {
+    const state = await api("GET", "/api/user/state");
+    currentUser = state.user;
+    $("#sidebarUsername").textContent = `@${currentUser.username}`;
+    profiles.clear();
+    for (const acc of (state.accounts || [])) profiles.set(acc.name, acc);
+    $("#loginView").hidden = true;
+    $("#appView").hidden = false;
+    renderProfiles();
+    connectEvents();
+  }
+
+  $("#loginForm").onsubmit = async (e) => {
+    e.preventDefault();
+    $("#loginError").hidden = true;
+    $("#loginSubmitBtn").disabled = true;
+    try {
+      await api("POST", "/api/user/login", {
+        username: $("#loginUsername").value.trim(),
+        password: $("#loginPassword").value,
+      });
+      await loadUserState();
+    } catch (err) {
+      $("#loginError").textContent = err.message;
+      $("#loginError").hidden = false;
+    } finally {
+      $("#loginSubmitBtn").disabled = false;
+    }
+  };
+
+  $("#logoutBtn").onclick = async () => {
+    await api("POST", "/api/user/logout").catch(() => {});
+    if (sse) sse.close();
+    currentUser = null;
+    profiles.clear();
+    $("#appView").hidden = true;
+    $("#loginView").hidden = false;
+  };
+
+  document.querySelectorAll(".nav-btn").forEach((btn) => {
+    btn.onclick = () => {
+      if (btn.dataset.tab === "add" && !editingName) resetForm();
+      showTab(btn.dataset.tab);
+    };
+  });
+  $("#goToAddBtn").onclick = () => { resetForm(); showTab("add"); };
+  $("#cancelFormBtn").onclick = () => { resetForm(); showTab("profiles"); };
+  $("#resetFormBtn").onclick = resetForm;
+
+  $("#profileForm").onsubmit = async (e) => {
+    e.preventDefault();
+    $("#formError").hidden = true;
+    $("#saveProfileBtn").disabled = true;
+    try {
+      const form = new FormData();
+      const name = $("#profName").value.trim();
+      form.append("name", name);
+      form.append("contactNumber", $("#profNumber").value.trim());
+      if ($("#profPassword").value) form.append("password", $("#profPassword").value);
+      const slots = [
+        $("#pdf1").files[0],
+        $("#pdf2").files[0],
+        $("#pdf3").files[0],
+        $("#pdf4").files[0],
+      ];
+      for (const file of slots) {
+        if (file) form.append("files", file);
+      }
+      const method = editingName ? "PUT" : "POST";
+      const url = editingName ? `/api/user/accounts/${encodeURIComponent(editingName)}` : "/api/user/accounts";
+      const res = await api(method, url, form);
+      if (res.account) profiles.set(res.account.name, res.account);
+      toast(editingName ? `Updated ${res.account?.name || name}` : `Uploaded ${res.account?.name || name}`, "ok");
+      resetForm();
+      showTab("profiles");
+      renderProfiles();
+    } catch (err) {
+      $("#formError").textContent = err.message;
+      $("#formError").hidden = false;
+    } finally {
+      $("#saveProfileBtn").disabled = false;
+    }
+  };
+
+  // Boot: check if already logged in
+  loadUserState().catch(() => {
+    $("#loginView").hidden = false;
+    $("#appView").hidden = true;
+  });
+})();
+</script>
+</body>
+</html>

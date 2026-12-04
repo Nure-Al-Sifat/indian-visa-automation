@@ -15,6 +15,7 @@ import path from "node:path";
 import { Readable } from "node:stream";
 import { fileURLToPath } from "node:url";
 import { parseAccounts, safeAccountName } from "./accounts.js";
+import { PortalUserStore, parseCookies, signSessionToken, verifySessionToken } from "./portal-users.js";
 import { maskProxy, parseProxy, resolveProxy, describeProxy } from "./proxy.js";
 import { SmsTokens, extractOtp, latestUnusedOtp, maskOtp, normalizeBdNumber, openSmsStore } from "./sms.js";
 import { createSmsHandler, createSmsReceiver, isSmsPath, lanAddresses } from "./sms-receiver.js";
@@ -41,6 +42,9 @@ const CUSTOM_RUNNER = Boolean(process.env.IVAC_RUNNER);
 const RUNNER_PATH = process.env.IVAC_RUNNER ? path.resolve(process.env.IVAC_RUNNER) : path.join(PROJECT_ROOT, "src", "index.js");
 const EXTENSIONS_ROOT = process.env.IVAC_EXTENSIONS_ROOT ? path.resolve(process.env.IVAC_EXTENSIONS_ROOT) : path.join(PROJECT_ROOT, "extensions");
 const PANEL_HTML = path.join(PROJECT_ROOT, "src", "panel", "index.html");
+const USER_HTML = path.join(PROJECT_ROOT, "src", "panel", "user.html");
+const ADMIN_PASSWORD = process.env.IVAC_ADMIN_PASSWORD || "";
+const portalUsers = new PortalUserStore(path.join(DATA_DIR, "portal-users.json"));
 const IS_CONTAINER = existsSync("/.dockerenv") || Boolean(process.env.DOCKER_CONTAINER || process.env.KUBERNETES_SERVICE_HOST);
 
 const VNC_PORT = Number(process.env.IVAC_VNC_PORT || 5900);
@@ -994,12 +998,47 @@ function getRadarSummary() {
 // ---------------------------------------------------------------------------
 
 const eventClients = new Set();
+const userEventClients = new Map(); // res -> username
 const pendingBroadcasts = new Map();
 let systemBroadcastTimer = null;
+
+function toUserAccountView(view) {
+  if (!view) return null;
+  return {
+    name: view.name,
+    contact: view.contact,
+    docs: view.docs || [],
+    state: view.state,
+    active: view.active,
+    queued: view.queued,
+    step: view.step,
+    detail: view.detail,
+    needsOtp: view.needsOtp,
+    paymentUrl: view.paymentUrl || null,
+    exitCode: view.exitCode,
+  };
+}
 
 function broadcast(event) {
   const data = `data: ${JSON.stringify(event)}\n\n`;
   for (const client of eventClients) client.write(data);
+
+  if (userEventClients.size === 0) return;
+  if (event.type === "account" && event.account?.name) {
+    const owner = portalUsers.getAccountOwner(event.account.name);
+    if (!owner) return;
+    const payload = `data: ${JSON.stringify({ type: "account", account: toUserAccountView(event.account) })}\n\n`;
+    for (const [res, username] of userEventClients) {
+      if (username === owner) res.write(payload);
+    }
+  } else if (event.type === "removed" && event.name) {
+    const owner = portalUsers.getAccountOwner(event.name);
+    if (!owner) return;
+    const payload = `data: ${JSON.stringify({ type: "account-deleted", name: event.name })}\n\n`;
+    for (const [res, username] of userEventClients) {
+      if (username === owner) res.write(payload);
+    }
+  }
 }
 
 function systemStatus() {
@@ -1046,6 +1085,7 @@ async function accountView(name, { includeLogs = false } = {}) {
   const runner = runnerFor(name);
   return {
     name,
+    owner: portalUsers.getAccountOwner(name),
     role: getAccountRole(name),
     contact: login ? maskNumber(login.contactNumber) : "(no login)",
     // The account's own proxy (password hidden), and the route it will use.
@@ -1268,6 +1308,7 @@ async function removeAccount(name) {
   await rename(folder, archive).catch(() => {});
   runners.delete(name);
   broadcast({ type: "removed", name });
+  await portalUsers.clearAccountOwner(name).catch(() => {});
   return { ok: true };
 }
 
@@ -1567,6 +1608,28 @@ async function readFormBody(req) {
   return request.formData();
 }
 
+function getAuthenticatedUser(req) {
+  const cookies = parseCookies(req.headers.cookie);
+  const token = cookies.ivac_user_session;
+  const payload = verifySessionToken(token, portalUsers.secret);
+  if (!payload || payload.role !== "user" || !payload.username) return null;
+  const user = portalUsers.getUser(payload.username);
+  if (!user || user.disabled) return null;
+  return { username: user.username };
+}
+
+function isAdminAuthenticated(req) {
+  if (!ADMIN_PASSWORD) return true;
+  const cookies = parseCookies(req.headers.cookie);
+  const payload = verifySessionToken(cookies.ivac_admin_session, portalUsers.secret);
+  return Boolean(payload && payload.role === "admin");
+}
+
+function cookieFlags(req) {
+  const proto = String(req.headers["x-forwarded-proto"] || "").toLowerCase();
+  return `HttpOnly; Path=/; SameSite=Lax${proto === "https" ? "; Secure" : ""}`;
+}
+
 async function handle(req, res) {
   // Phones send SMS here with their token (no panel page involved).
   if (isSmsPath(new URL(req.url, "http://panel.local").pathname)) return handlePanelSms(req, res);
@@ -1580,6 +1643,41 @@ async function handle(req, res) {
   if (req.method === "GET" && (url.pathname === "/" || url.pathname === "/index.html")) {
     res.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" });
     return createReadStream(PANEL_HTML).pipe(res);
+  }
+  if (req.method === "GET" && (url.pathname === "/user" || url.pathname === "/user/" || url.pathname === "/user/index.html")) {
+    res.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" });
+    return createReadStream(USER_HTML).pipe(res);
+  }
+  if (req.method === "GET" && url.pathname === "/api/admin/auth") {
+    return sendJson(res, 200, {
+      ok: true,
+      required: Boolean(ADMIN_PASSWORD),
+      authenticated: isAdminAuthenticated(req),
+    });
+  }
+  if (req.method === "GET" && url.pathname === "/api/user/state") {
+    const user = getAuthenticatedUser(req);
+    if (!user) return sendJson(res, 401, { ok: false, error: "Please sign in first." });
+    const { named } = await loadNamedAccounts();
+    const ownedNames = Object.keys(named).filter((name) => portalUsers.getAccountOwner(name) === user.username);
+    const accounts = await Promise.all(ownedNames.map((name) => accountView(name).then(toUserAccountView)));
+    return sendJson(res, 200, { ok: true, user, accounts });
+  }
+  if (req.method === "GET" && url.pathname === "/api/user/events") {
+    const user = getAuthenticatedUser(req);
+    if (!user) return sendJson(res, 401, { ok: false, error: "Please sign in first." });
+    res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-store", connection: "keep-alive" });
+    res.write(": connected\n\n");
+    userEventClients.set(res, user.username);
+    const keepAlive = setInterval(() => res.write(": ping\n\n"), 20_000);
+    req.on("close", () => {
+      clearInterval(keepAlive);
+      userEventClients.delete(res);
+    });
+    return undefined;
+  }
+  if (req.method === "GET" && !isAdminAuthenticated(req)) {
+    return sendJson(res, 401, { ok: false, error: "Admin sign-in required." });
   }
   if (req.method === "GET" && (url.pathname === "/novnc" || url.pathname.startsWith("/novnc/"))) {
     if (!existsSync(NOVNC_DIR)) {
@@ -1654,6 +1752,143 @@ async function handle(req, res) {
     const originAllowed = !originHost || originHost === reqHost || (EXPLICIT_ALLOWED_HOSTS.length > 0 && isHostAllowed(originHost));
     if (req.headers["x-ivac-panel"] !== "1" || !originAllowed) {
       return sendJson(res, 403, { ok: false, error: "Changes are only accepted from the control panel page." });
+    }
+  }
+
+  // --- Admin Login / Logout ---
+  if (req.method === "POST" && url.pathname === "/api/admin/login") {
+    const body = await readJsonBody(req);
+    if (!ADMIN_PASSWORD || String(body.password || "") === ADMIN_PASSWORD) {
+      const token = signSessionToken({ role: "admin" }, portalUsers.secret);
+      res.writeHead(200, {
+        "content-type": "application/json; charset=utf-8",
+        "cache-control": "no-store",
+        "set-cookie": `ivac_admin_session=${encodeURIComponent(token)}; ${cookieFlags(req)}; Max-Age=604800`,
+      });
+      return res.end(JSON.stringify({ ok: true }));
+    }
+    return sendJson(res, 401, { ok: false, error: "Invalid admin password." });
+  }
+  if (req.method === "POST" && url.pathname === "/api/admin/logout") {
+    res.writeHead(200, {
+      "content-type": "application/json; charset=utf-8",
+      "cache-control": "no-store",
+      "set-cookie": `ivac_admin_session=; ${cookieFlags(req)}; Max-Age=0`,
+    });
+    return res.end(JSON.stringify({ ok: true }));
+  }
+
+  // --- User Portal Auth & Self-Service Routes (/api/user/*) ---
+  if (req.method === "POST" && url.pathname === "/api/user/login") {
+    const body = await readJsonBody(req);
+    const auth = portalUsers.authenticateUser(body.username, body.password);
+    if (!auth) return sendJson(res, 401, { ok: false, error: "Invalid username or password." });
+    const token = signSessionToken({ role: "user", username: auth.username }, portalUsers.secret);
+    res.writeHead(200, {
+      "content-type": "application/json; charset=utf-8",
+      "cache-control": "no-store",
+      "set-cookie": `ivac_user_session=${encodeURIComponent(token)}; ${cookieFlags(req)}; Max-Age=604800`,
+    });
+    return res.end(JSON.stringify({ ok: true, user: auth }));
+  }
+  if (req.method === "POST" && url.pathname === "/api/user/logout") {
+    res.writeHead(200, {
+      "content-type": "application/json; charset=utf-8",
+      "cache-control": "no-store",
+      "set-cookie": `ivac_user_session=; ${cookieFlags(req)}; Max-Age=0`,
+    });
+    return res.end(JSON.stringify({ ok: true }));
+  }
+  if (url.pathname.startsWith("/api/user/")) {
+    const user = getAuthenticatedUser(req);
+    if (!user) return sendJson(res, 401, { ok: false, error: "Please sign in first." });
+    if (req.method === "POST" && url.pathname === "/api/user/accounts") {
+      const form = await readFormBody(req);
+      const rawName = String(form.get("name") || "").trim();
+      const { named } = await loadNamedAccounts();
+      if (rawName && named[rawName]) {
+        return sendJson(res, 409, { ok: false, error: `Profile "${rawName}" already exists. Please choose another name.` });
+      }
+      const result = await saveAccount(form);
+      if (!result.ok) return sendJson(res, 400, result);
+      await portalUsers.setAccountOwner(result.account.name, user.username);
+      const fullView = await accountView(result.account.name);
+      broadcast({ type: "account", account: fullView });
+      return sendJson(res, 200, { ok: true, account: toUserAccountView(fullView) });
+    }
+    if (parts[0] === "api" && parts[1] === "user" && parts[2] === "accounts" && parts[3]) {
+      const name = parts[3];
+      const action = parts[4];
+      const owner = portalUsers.getAccountOwner(name);
+      if (owner !== user.username) {
+        return sendJson(res, 404, { ok: false, error: `${name} was not found in your account.` });
+      }
+      if (req.method === "PUT" && !action) {
+        const form = await readFormBody(req);
+        form.set("name", name);
+        const result = await saveAccount(form);
+        return sendJson(res, result.ok ? 200 : 400, result.ok ? { ok: true, account: toUserAccountView(result.account) } : result);
+      }
+      if (req.method === "DELETE" && !action) {
+        return sendJson(res, 200, await removeAccount(name));
+      }
+      if (req.method === "POST" && action === "otp") {
+        const body = await readJsonBody(req);
+        const code = String(body.code || "").replace(/\D/g, "");
+        if (code.length < 4 || code.length > 8) return sendJson(res, 400, { ok: false, error: "Enter the 4–8 digit OTP from the SMS." });
+        const result = sendToRunner(name, { type: "otp", code });
+        if (result.ok) {
+          const runner = runnerFor(name);
+          runner.needsOtp = false;
+          runner.otpStatus = "OTP submitted by user";
+          addLog(runner, "info", `User @${user.username} submitted the OTP from User Portal.`);
+          scheduleAccountBroadcast(name);
+        }
+        return sendJson(res, result.ok ? 200 : 400, result);
+      }
+    }
+    return sendJson(res, 404, { ok: false, error: "Not found." });
+  }
+
+  // --- Admin Auth Gate (active when IVAC_ADMIN_PASSWORD is configured) ---
+  if (!isAdminAuthenticated(req)) {
+    return sendJson(res, 401, { ok: false, error: "Admin sign-in required." });
+  }
+
+  // --- Admin Portal User Management (/api/admin/users) ---
+  if (req.method === "GET" && url.pathname === "/api/admin/users") {
+    return sendJson(res, 200, { ok: true, users: portalUsers.listUsers() });
+  }
+  if (req.method === "POST" && url.pathname === "/api/admin/users") {
+    const body = await readJsonBody(req);
+    try {
+      const created = await portalUsers.createUser({ username: body.username, password: body.password });
+      return sendJson(res, 200, { ok: true, user: created });
+    } catch (error) {
+      return sendJson(res, 400, { ok: false, error: error.message });
+    }
+  }
+  if (parts[0] === "api" && parts[1] === "admin" && parts[2] === "users" && parts[3]) {
+    const targetUsername = parts[3];
+    if (req.method === "PATCH") {
+      const body = await readJsonBody(req);
+      try {
+        const updated = await portalUsers.updateUser(targetUsername, {
+          password: body.password,
+          disabled: body.disabled,
+        });
+        return sendJson(res, 200, { ok: true, user: updated });
+      } catch (error) {
+        return sendJson(res, 400, { ok: false, error: error.message });
+      }
+    }
+    if (req.method === "DELETE") {
+      try {
+        await portalUsers.deleteUser(targetUsername);
+        return sendJson(res, 200, { ok: true });
+      } catch (error) {
+        return sendJson(res, 404, { ok: false, error: error.message });
+      }
     }
   }
 
@@ -2022,7 +2257,7 @@ function encodeWsFrame(opcode, payload) {
 server.on("upgrade", (req, socket, head) => {
   const reqHost = getRequestHost(req);
   const urlPath = (req.url || "").split("?")[0];
-  if (urlPath !== "/websockify" || !isHostAllowed(reqHost)) {
+  if (urlPath !== "/websockify" || !isHostAllowed(reqHost) || !isAdminAuthenticated(req)) {
     socket.destroy();
     return;
   }
@@ -2125,6 +2360,7 @@ await (DATA_DIR_FROM_ENV ? carryOverIntoDataDir() : Promise.resolve([]))
   console.log(`Account data: ${DATA_DIR}${storage.persistent === false ? " (NOT on a persistent volume: a redeploy will delete it)" : ""}`);
 }
 await ensureSmsStore().catch((error) => console.warn(`SMS store could not open: ${error.message}`));
+await portalUsers.load();
 await loadPanelSettings();
 void syncSmsReceiver();
 

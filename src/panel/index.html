@@ -2105,6 +2105,14 @@
         <button
           type="button"
           class="sm"
+          id="manageUsersBtn"
+          title="Create and manage individual User Portal logins (/user)"
+        >
+          <span>👥 Portal Users</span>
+        </button>
+        <button
+          type="button"
+          class="sm"
           id="liveVncBtn"
           hidden
           title="Open interactive remote browser screen (noVNC) to view or click Cloudflare / pages directly"
@@ -2942,6 +2950,7 @@
             <div class="acct-title-group">
               <div class="acct-name-row">
                 <span class="name"></span>
+                <span class="owner-pill" hidden style="font-size:11px;font-weight:700;padding:2px 8px;border-radius:999px;background:#e0f2fe;color:#0369a1;border:1px solid #bae6fd;"></span>
                 <select
                   class="role-select"
                   data-role="normal"
@@ -3593,6 +3602,52 @@
             src="about:blank"
           ></iframe>
         </div>
+      </div>
+    </div>
+
+    <!-- Portal Users Management Modal -->
+    <div class="modal-backdrop" id="usersModal" role="dialog" aria-modal="true" aria-labelledby="usersModalTitle">
+      <div class="peek-box" style="width:min(680px, 95vw); max-height:86vh; display:flex; flex-direction:column;">
+        <div class="peek-hd">
+          <div>
+            <h3 id="usersModalTitle">Portal Users (Individual Access)</h3>
+            <div class="peek-meta">
+              User Portal URL: <code id="userPortalUrlPreview">/user</code>
+              <button type="button" class="xs" id="copyUserPortalUrlBtn" style="margin-left:6px;">Copy Link</button>
+            </div>
+          </div>
+          <div class="spacer"></div>
+          <button type="button" class="sm" id="usersCloseBtn">Close</button>
+        </div>
+        <div style="padding:16px; overflow:auto; display:flex; flex-direction:column; gap:14px;">
+          <form id="createPortalUserForm" style="display:grid; grid-template-columns:1fr 1fr auto; gap:8px; align-items:end;">
+            <div>
+              <label for="newPortalUsername" style="display:block;font-size:12px;font-weight:600;margin-bottom:4px;">Username</label>
+              <input id="newPortalUsername" type="text" required placeholder="e.g. client1" pattern="[A-Za-z0-9][A-Za-z0-9._-]{1,31}" style="width:100%;padding:8px 10px;border:1px solid var(--line);border-radius:8px;">
+            </div>
+            <div>
+              <label for="newPortalPassword" style="display:block;font-size:12px;font-weight:600;margin-bottom:4px;">Password</label>
+              <input id="newPortalPassword" type="password" required minlength="4" placeholder="Min 4 chars" style="width:100%;padding:8px 10px;border:1px solid var(--line);border-radius:8px;">
+            </div>
+            <button type="submit" class="primary sm">+ Add User</button>
+          </form>
+          <div id="portalUsersList" style="display:flex; flex-direction:column; gap:8px;"></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Admin Auth Modal (shown only when IVAC_ADMIN_PASSWORD is set) -->
+    <div class="modal-backdrop" id="adminAuthModal" role="dialog" aria-modal="true" aria-labelledby="adminAuthTitle">
+      <div class="modal-box" style="max-width:380px;">
+        <h3 id="adminAuthTitle">Admin Sign In Required</h3>
+        <p style="margin-bottom:12px;">Enter the Admin Password to access the control panel. Regular users should use <a href="/user">/user</a>.</p>
+        <div id="adminAuthError" style="color:var(--bad);font-size:12.5px;font-weight:600;margin-bottom:8px;" hidden></div>
+        <form id="adminAuthForm">
+          <input id="adminAuthPassword" type="password" required placeholder="Admin password" style="width:100%;padding:9px 11px;border:1px solid var(--line);border-radius:8px;margin-bottom:12px;">
+          <div class="modal-actions">
+            <button type="submit" class="primary" style="width:100%;">Unlock Admin Panel</button>
+          </div>
+        </form>
       </div>
     </div>
 
@@ -4583,6 +4638,16 @@
 
           $(".acct-avatar", node).textContent = name.slice(0, 2);
           $(".name", node).textContent = name;
+          const ownerEl = $(".owner-pill", node);
+          if (ownerEl) {
+            if (a.owner) {
+              ownerEl.textContent = `@${a.owner}`;
+              ownerEl.hidden = false;
+              ownerEl.title = `Uploaded by portal user: ${a.owner}`;
+            } else {
+              ownerEl.hidden = true;
+            }
+          }
           $(".num", node).textContent = a.contact;
           $(".docCountText", node).textContent =
             `${a.docs.length} PDF${a.docs.length === 1 ? "" : "s"}`;
@@ -6654,8 +6719,108 @@
 
         renderFiles();
         validateInputsLive();
-        loadState().catch(() => {});
-        connect();
+
+        // ---------- Portal Users & Admin Auth ----------
+        async function loadPortalUsers() {
+          const listEl = $("#portalUsersList");
+          try {
+            const res = await api("GET", "/api/admin/users");
+            const users = res.users || [];
+            if (!users.length) {
+              listEl.innerHTML = `<div style="padding:14px;text-align:center;color:var(--muted);border:1px dashed var(--line);border-radius:10px;">No portal users yet. Create one above so clients can log in at /user.</div>`;
+              return;
+            }
+            listEl.innerHTML = users.map((u) => `
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 12px;border:1px solid var(--line);border-radius:10px;background:var(--surface-2);">
+                <div>
+                  <div style="font-weight:700;">@${esc(u.username)} ${u.disabled ? '<span style="color:var(--bad);font-size:11px;">(Disabled)</span>' : ""}</div>
+                  <div style="font-size:12px;color:var(--muted);">${u.accounts.length} profile(s): ${u.accounts.length ? esc(u.accounts.join(", ")) : "none"}</div>
+                </div>
+                <div style="display:flex;gap:6px;">
+                  <button type="button" class="xs toggleUserBtn" data-user="${esc(u.username)}" data-disabled="${u.disabled ? "1" : "0"}">${u.disabled ? "Enable" : "Disable"}</button>
+                  <button type="button" class="xs danger deleteUserBtn" data-user="${esc(u.username)}">Delete</button>
+                </div>
+              </div>
+            `).join("");
+            listEl.querySelectorAll(".toggleUserBtn").forEach((b) => {
+              b.onclick = async () => {
+                try {
+                  await api("PATCH", `/api/admin/users/${encodeURIComponent(b.dataset.user)}`, {
+                    disabled: b.dataset.disabled !== "1",
+                  });
+                  await loadPortalUsers();
+                } catch (err) { toast(err.message, "err"); }
+              };
+            });
+            listEl.querySelectorAll(".deleteUserBtn").forEach((b) => {
+              b.onclick = async () => {
+                if (!confirm(`Delete portal user "@${b.dataset.user}"?`)) return;
+                try {
+                  await api("DELETE", `/api/admin/users/${encodeURIComponent(b.dataset.user)}`);
+                  await loadPortalUsers();
+                } catch (err) { toast(err.message, "err"); }
+              };
+            });
+          } catch (err) {
+            listEl.innerHTML = `<div style="color:var(--bad);font-size:13px;">${esc(err.message)}</div>`;
+          }
+        }
+
+        $("#manageUsersBtn").onclick = () => {
+          $("#userPortalUrlPreview").textContent = `${location.origin}/user`;
+          $("#usersModal").classList.add("open");
+          void loadPortalUsers();
+        };
+        $("#usersCloseBtn").onclick = () => $("#usersModal").classList.remove("open");
+        $("#usersModal").addEventListener("click", (e) => {
+          if (e.target === $("#usersModal")) $("#usersModal").classList.remove("open");
+        });
+        $("#copyUserPortalUrlBtn").onclick = () => {
+          navigator.clipboard.writeText(`${location.origin}/user`);
+          toast("Copied User Portal URL (/user)", "ok", 2200);
+        };
+        $("#createPortalUserForm").onsubmit = async (e) => {
+          e.preventDefault();
+          try {
+            await api("POST", "/api/admin/users", {
+              username: $("#newPortalUsername").value.trim(),
+              password: $("#newPortalPassword").value,
+            });
+            $("#createPortalUserForm").reset();
+            await loadPortalUsers();
+            toast("Portal user created.", "ok", 2500);
+          } catch (err) {
+            toast(err.message, "err");
+          }
+        };
+
+        $("#adminAuthForm").onsubmit = async (e) => {
+          e.preventDefault();
+          $("#adminAuthError").hidden = true;
+          try {
+            await api("POST", "/api/admin/login", {
+              password: $("#adminAuthPassword").value,
+            });
+            $("#adminAuthModal").classList.remove("open");
+            await loadState();
+            connect();
+          } catch (err) {
+            $("#adminAuthError").textContent = err.message;
+            $("#adminAuthError").hidden = false;
+          }
+        };
+
+        (async () => {
+          try {
+            const auth = await fetch("/api/admin/auth").then((r) => r.json());
+            if (auth.required && !auth.authenticated) {
+              $("#adminAuthModal").classList.add("open");
+              return;
+            }
+          } catch {}
+          loadState().catch(() => {});
+          connect();
+        })();
 
         const visionOut = document.getElementById("visionOutput");
         const visionImg = document.getElementById("visionPreview");
