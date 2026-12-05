@@ -16,6 +16,7 @@ import { Readable } from "node:stream";
 import { fileURLToPath } from "node:url";
 import { parseAccounts, safeAccountName } from "./accounts.js";
 import { PortalUserStore, parseCookies, signSessionToken, verifySessionToken } from "./portal-users.js";
+import { LightNodeClient } from "./lightnode.js";
 import { maskProxy, parseProxy, resolveProxy, describeProxy } from "./proxy.js";
 import { SmsTokens, extractOtp, latestUnusedOtp, maskOtp, normalizeBdNumber, openSmsStore } from "./sms.js";
 import { createSmsHandler, createSmsReceiver, isSmsPath, lanAddresses } from "./sms-receiver.js";
@@ -43,6 +44,7 @@ const RUNNER_PATH = process.env.IVAC_RUNNER ? path.resolve(process.env.IVAC_RUNN
 const EXTENSIONS_ROOT = process.env.IVAC_EXTENSIONS_ROOT ? path.resolve(process.env.IVAC_EXTENSIONS_ROOT) : path.join(PROJECT_ROOT, "extensions");
 const PANEL_HTML = path.join(PROJECT_ROOT, "src", "panel", "index.html");
 const USER_HTML = path.join(PROJECT_ROOT, "src", "panel", "user.html");
+const lightnode = new LightNodeClient({ configPath: path.join(DATA_DIR, "lightnode.json") });
 const ADMIN_PASSWORD = process.env.IVAC_ADMIN_PASSWORD || "";
 const portalUsers = new PortalUserStore(path.join(DATA_DIR, "portal-users.json"));
 const IS_CONTAINER = existsSync("/.dockerenv") || Boolean(process.env.DOCKER_CONTAINER || process.env.KUBERNETES_SERVICE_HOST);
@@ -1753,6 +1755,27 @@ async function handle(req, res) {
   if (req.method === "GET" && url.pathname === "/api/rules") {
     return sendJson(res, 200, { ok: true, rules: await readRules() });
   }
+  if (req.method === "GET" && url.pathname === "/api/admin/lightnode/status") {
+    return sendJson(res, 200, { ok: true, ...lightnode.status() });
+  }
+  if (req.method === "GET" && url.pathname === "/api/admin/lightnode/instances") {
+    try {
+      const instances = await lightnode.listInstances();
+      return sendJson(res, 200, { ok: true, instances });
+    } catch (error) {
+      return sendJson(res, 400, { ok: false, error: error.message });
+    }
+  }
+  if (req.method === "GET" && url.pathname === "/api/admin/lightnode/task") {
+    const uuid = url.searchParams.get("uuid") || "";
+    if (!uuid) return sendJson(res, 400, { ok: false, error: "uuid query parameter is required." });
+    try {
+      const task = await lightnode.getAsyncTask(uuid);
+      return sendJson(res, 200, { ok: true, task });
+    } catch (error) {
+      return sendJson(res, 400, { ok: false, error: error.message });
+    }
+  }
   if (req.method === "GET" && parts[0] === "api" && parts[1] === "accounts" && parts[2] && parts[3] === "sessions") {
     const name = parts[2];
     return sendJson(res, 200, { ok: true, sessions: await sessionLogger.listSessions(name) });
@@ -1951,6 +1974,45 @@ async function handle(req, res) {
       } catch (error) {
         return sendJson(res, 404, { ok: false, error: error.message });
       }
+    }
+  }
+
+  // --- Admin LightNode Bangladesh VPS Provisioning (/api/admin/lightnode/*) ---
+  if (req.method === "POST" && url.pathname === "/api/admin/lightnode/key") {
+    const body = await readJsonBody(req);
+    try {
+      const saved = await lightnode.saveApiKey(body.apiKey);
+      return sendJson(res, 200, { ok: true, ...saved });
+    } catch (error) {
+      return sendJson(res, 400, { ok: false, error: error.message });
+    }
+  }
+  if (req.method === "POST" && url.pathname === "/api/admin/lightnode/test") {
+    const body = await readJsonBody(req).catch(() => ({}));
+    try {
+      const result = await lightnode.testConnection(body.apiKey || undefined);
+      return sendJson(res, 200, result);
+    } catch (error) {
+      return sendJson(res, 400, { ok: false, error: error.message });
+    }
+  }
+  if (req.method === "POST" && url.pathname === "/api/admin/lightnode/create") {
+    const body = await readJsonBody(req);
+    try {
+      const result = await lightnode.createMultipleVps({
+        count: body.count,
+        namePrefix: body.namePrefix,
+        packageCode: body.packageCode,
+        imageResourceUUID: body.imageResourceUUID,
+        password: body.password,
+        regionCode: body.regionCode,
+        zoneCode: body.zoneCode,
+        isWindows: Boolean(body.isWindows),
+        apiKeyOverride: body.apiKey || undefined,
+      });
+      return sendJson(res, result.ok ? 200 : 400, result);
+    } catch (error) {
+      return sendJson(res, 400, { ok: false, error: error.message });
     }
   }
 
@@ -2423,6 +2485,7 @@ await (DATA_DIR_FROM_ENV ? carryOverIntoDataDir() : Promise.resolve([]))
 }
 await ensureSmsStore().catch((error) => console.warn(`SMS store could not open: ${error.message}`));
 await portalUsers.load();
+await lightnode.load();
 await loadPanelSettings();
 void syncSmsReceiver();
 

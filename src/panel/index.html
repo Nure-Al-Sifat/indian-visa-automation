@@ -2090,7 +2090,7 @@
             </svg>
           </div>
           <div>
-            <h1>IVAC Booking Panel</h1>
+            <h1>IVAC Booking Panel <span style="font-size:12px;font-weight:700;padding:2px 9px;border-radius:999px;background:#fef3c7;color:#92400e;border:1px solid #fcd34d;vertical-align:middle;margin-left:6px;">আইব্যাক অ্যাডমিন</span></h1>
             <div class="brand-sub">
               <span class="pill-safe">Local Only • 127.0.0.1</span>
               <span>Stops safely at Payment page</span>
@@ -2109,6 +2109,14 @@
           title="Create and manage individual User Portal logins (/user)"
         >
           <span>👥 Portal Users</span>
+        </button>
+        <button
+          type="button"
+          class="sm"
+          id="lightnodeBtn"
+          title="Test LightNode API and create Bangladesh (Asia/Dhaka) VPS instances"
+        >
+          <span>☁️ LightNode VPS</span>
         </button>
         <button
           type="button"
@@ -3648,6 +3656,75 @@
             <button type="submit" class="primary" style="width:100%;">Unlock Admin Panel</button>
           </div>
         </form>
+      </div>
+    </div>
+
+    <!-- LightNode Bangladesh VPS Provisioning Modal -->
+    <div class="modal-backdrop" id="lightnodeModal" role="dialog" aria-modal="true" aria-labelledby="lightnodeModalTitle">
+      <div class="peek-box" style="width:min(760px, 95vw); max-height:88vh; display:flex; flex-direction:column;">
+        <div class="peek-hd">
+          <div>
+            <h3 id="lightnodeModalTitle">☁️ LightNode VPS — Bangladesh (Asia/Dhaka)</h3>
+            <div class="peek-meta">আইব্যাক অ্যাডমিন • Test API connection first, then create single or multiple Bangladesh VPS (Asia/Dhaka timezone).</div>
+          </div>
+          <div class="spacer"></div>
+          <button type="button" class="sm" id="lightnodeCloseBtn">Close</button>
+        </div>
+        <div style="padding:16px; overflow:auto; display:flex; flex-direction:column; gap:14px;">
+          <div style="padding:12px;border:1px solid var(--line);border-radius:10px;background:var(--surface-2);">
+            <div style="font-size:12.5px;font-weight:700;margin-bottom:8px;">1. LightNode API Key & Connection Test</div>
+            <div style="display:grid;grid-template-columns:1fr auto auto;gap:8px;align-items:center;">
+              <input id="lnApiKey" type="password" placeholder="Paste LightNode x-open-token API Key (or leave blank if saved)" style="width:100%;padding:8px 10px;border:1px solid var(--line);border-radius:8px;">
+              <button type="button" class="sm" id="lnSaveKeyBtn">Save Key</button>
+              <button type="button" class="primary sm" id="lnTestBtn">🧪 Test API (BD Region)</button>
+            </div>
+            <div id="lnKeyHint" style="font-size:11.5px;color:var(--muted);margin-top:6px;">Checking saved key status…</div>
+            <div id="lnTestResult" style="margin-top:8px;font-size:12.5px;" hidden></div>
+          </div>
+
+          <form id="lnCreateForm" style="padding:12px;border:1px solid var(--line);border-radius:10px;display:flex;flex-direction:column;gap:10px;">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+              <div style="font-size:12.5px;font-weight:700;">2. Create Single or Multiple Bangladesh VPS</div>
+              <span style="font-size:11px;font-weight:700;padding:2px 8px;border-radius:999px;background:#dcfce7;color:#166534;">Region: Bangladesh (Dhaka) · TZ: Asia/Dhaka</span>
+            </div>
+            <div style="display:grid;grid-template-columns:1fr 110px 1fr;gap:8px;">
+              <div>
+                <label for="lnNamePrefix" style="display:block;font-size:11.5px;font-weight:600;margin-bottom:3px;">Name Prefix</label>
+                <input id="lnNamePrefix" type="text" value="ivac-bd" required style="width:100%;padding:7px 9px;border:1px solid var(--line);border-radius:8px;">
+              </div>
+              <div>
+                <label for="lnCount" style="display:block;font-size:11.5px;font-weight:600;margin-bottom:3px;">VPS Count</label>
+                <input id="lnCount" type="number" min="1" max="20" value="1" required style="width:100%;padding:7px 9px;border:1px solid var(--line);border-radius:8px;">
+              </div>
+              <div>
+                <label for="lnPassword" style="display:block;font-size:11.5px;font-weight:600;margin-bottom:3px;">Root/Admin Password</label>
+                <input id="lnPassword" type="password" required minlength="8" placeholder="8+ chars (Aa1@)" style="width:100%;padding:7px 9px;border:1px solid var(--line);border-radius:8px;">
+              </div>
+            </div>
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+              <div>
+                <label for="lnPackage" style="display:block;font-size:11.5px;font-weight:600;margin-bottom:3px;">Bangladesh Package / Plan</label>
+                <select id="lnPackage" required style="width:100%;padding:7px 9px;border:1px solid var(--line);border-radius:8px;">
+                  <option value="">Run "Test API (BD Region)" first…</option>
+                </select>
+              </div>
+              <div>
+                <label for="lnImage" style="display:block;font-size:11.5px;font-weight:600;margin-bottom:3px;">OS Image</label>
+                <select id="lnImage" required style="width:100%;padding:7px 9px;border:1px solid var(--line);border-radius:8px;">
+                  <option value="">Run "Test API (BD Region)" first…</option>
+                </select>
+              </div>
+            </div>
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+              <label style="font-size:12px;display:flex;align-items:center;gap:6px;">
+                <input id="lnIsWindows" type="checkbox"> Windows OS (apply tzutil Bangladesh Standard Time)
+              </label>
+              <button type="submit" class="primary sm" id="lnCreateBtn">🚀 Create Bangladesh VPS</button>
+            </div>
+          </form>
+
+          <div id="lnResults" style="font-size:12.5px;" hidden></div>
+        </div>
       </div>
     </div>
 
@@ -6807,6 +6884,109 @@
           } catch (err) {
             $("#adminAuthError").textContent = err.message;
             $("#adminAuthError").hidden = false;
+          }
+        };
+
+        // ---------- LightNode Bangladesh VPS ----------
+        let lnRegion = null;
+        async function loadLightNodeStatus() {
+          try {
+            const st = await api("GET", "/api/admin/lightnode/status");
+            $("#lnKeyHint").textContent = st.configured
+              ? `Saved API Key: ${st.maskedKey} • Region: ${st.requiredRegion} • TZ: ${st.requiredTimezone}`
+              : "No API Key saved yet. Paste your LightNode API Key and click Test API.";
+          } catch (err) {
+            $("#lnKeyHint").textContent = err.message;
+          }
+        }
+        $("#lightnodeBtn").onclick = async () => {
+          $("#lightnodeModal").classList.add("open");
+          await loadLightNodeStatus();
+        };
+        $("#lightnodeCloseBtn").onclick = () => $("#lightnodeModal").classList.remove("open");
+        $("#lnSaveKeyBtn").onclick = async () => {
+          const key = $("#lnApiKey").value.trim();
+          if (!key) return toast("Enter a LightNode API Key first.", "err");
+          try {
+            const res = await api("POST", "/api/admin/lightnode/key", { apiKey: key });
+            $("#lnApiKey").value = "";
+            toast(`Saved LightNode API Key (${res.maskedKey})`, "ok", 2500);
+            await loadLightNodeStatus();
+          } catch (err) {
+            toast(err.message, "err");
+          }
+        };
+        $("#lnTestBtn").onclick = async () => {
+          const out = $("#lnTestResult");
+          out.hidden = false;
+          out.innerHTML = `<span style="color:var(--muted);">Testing LightNode API & fetching Bangladesh region…</span>`;
+          try {
+            const res = await api("POST", "/api/admin/lightnode/test", {
+              apiKey: $("#lnApiKey").value.trim() || undefined,
+            });
+            lnRegion = res.region;
+            const pkgs = res.packages || [];
+            const imgs = res.images || [];
+            $("#lnPackage").innerHTML = pkgs.length
+              ? pkgs.map((p) => {
+                  const code = p.packageCode || p.code || p.id || "";
+                  const label = p.packageName || p.name || `${p.cpu || "?"} vCPU / ${p.memory || "?"}GB` || code;
+                  return `<option value="${esc(code)}">${esc(label)} (${esc(code)})</option>`;
+                }).join("")
+              : `<option value="">No packages returned</option>`;
+            $("#lnImage").innerHTML = imgs.length
+              ? imgs.map((im) => {
+                  const uuid = im.imageResourceUUID || im.imageId || im.uuid || im.id || "";
+                  const label = im.imageName || im.name || im.osName || uuid;
+                  return `<option value="${esc(uuid)}">${esc(label)}</option>`;
+                }).join("")
+              : `<option value="">No images returned</option>`;
+            out.innerHTML = `<div style="padding:8px 10px;border-radius:8px;background:#dcfce7;color:#166534;font-weight:600;">
+              ✅ Connected! Region: ${esc(res.region.label)} (${esc(res.region.regionCode)} / ${esc(res.region.zoneCode)}) · TZ: ${esc(res.timezone)} · ${pkgs.length} packages, ${imgs.length} images, ${(res.instances || []).length} existing instances.
+            </div>`;
+          } catch (err) {
+            out.innerHTML = `<div style="padding:8px 10px;border-radius:8px;background:#fee2e2;color:#991b1b;font-weight:600;">❌ Test failed: ${esc(err.message)}</div>`;
+          }
+        };
+        $("#lnCreateForm").onsubmit = async (e) => {
+          e.preventDefault();
+          const resBox = $("#lnResults");
+          resBox.hidden = false;
+          resBox.innerHTML = `<div style="color:var(--muted);">Creating Bangladesh VPS instance(s)…</div>`;
+          try {
+            const res = await api("POST", "/api/admin/lightnode/create", {
+              apiKey: $("#lnApiKey").value.trim() || undefined,
+              namePrefix: $("#lnNamePrefix").value.trim(),
+              count: Number($("#lnCount").value || 1),
+              packageCode: $("#lnPackage").value,
+              imageResourceUUID: $("#lnImage").value,
+              password: $("#lnPassword").value,
+              regionCode: lnRegion?.regionCode,
+              zoneCode: lnRegion?.zoneCode,
+              isWindows: $("#lnIsWindows").checked,
+            });
+            resBox.innerHTML = `
+              <div style="font-weight:700;margin-bottom:6px;">Provisioning Summary: ${res.succeeded}/${res.requested} queued (${esc(res.region?.regionCode || "BD")} · ${esc(res.timezone)})</div>
+              ${(res.results || []).map((r) => `
+                <div style="padding:8px 10px;border:1px solid var(--line);border-radius:8px;margin-bottom:6px;display:flex;justify-content:space-between;align-items:center;gap:8px;">
+                  <div>
+                    <strong>${esc(r.instanceName)}</strong>
+                    <div style="font-size:11.5px;color:var(--muted);">${r.ok ? `Task: ${esc(r.asyncTaskUUID || "queued")} · TZ: ${esc(r.timezone)}` : `Error: ${esc(r.error)}`}</div>
+                  </div>
+                  ${r.ok && r.asyncTaskUUID ? `<button type="button" class="xs lnCheckTaskBtn" data-uuid="${esc(r.asyncTaskUUID)}">Check Status</button>` : `<span style="color:var(--bad);font-weight:700;">Failed</span>`}
+                </div>
+              `).join("")}
+            `;
+            resBox.querySelectorAll(".lnCheckTaskBtn").forEach((b) => {
+              b.onclick = async () => {
+                try {
+                  const t = await api("GET", `/api/admin/lightnode/task?uuid=${encodeURIComponent(b.dataset.uuid)}`);
+                  toast(`Task ${b.dataset.uuid}: ${t.task?.processResult || t.task?.status || JSON.stringify(t.task)}`, "ok", 4000);
+                } catch (err) { toast(err.message, "err"); }
+              };
+            });
+          } catch (err) {
+            resBox.innerHTML = `<div style="padding:8px 10px;border-radius:8px;background:#fee2e2;color:#991b1b;font-weight:600;">❌ ${esc(err.message)}</div>`;
           }
         };
 
