@@ -1,737 +1,1939 @@
 <!doctype html>
 <html lang="en">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>IVAC User Portal</title>
-<style>
-  :root {
-    --bg: #f4f6f9;
-    --surface: #ffffff;
-    --surface-2: #f8fafc;
-    --ink: #0f172a;
-    --muted: #64748b;
-    --line: #e2e8f0;
-    --accent: #0f5c4d;
-    --accent-hover: #0a4439;
-    --accent-soft: #e6f4f1;
-    --ok: #15803d;
-    --ok-bg: #dcfce7;
-    --warn: #b45309;
-    --warn-bg: #fef3c7;
-    --bad: #b91c1c;
-    --bad-bg: #fee2e2;
-    --radius: 12px;
-    --shadow: 0 2px 10px rgba(15, 23, 42, .06);
-  }
-  * { box-sizing: border-box; }
-  body {
-    margin: 0;
-    font: 14px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
-    background: var(--bg);
-    color: var(--ink);
-    min-height: 100vh;
-  }
-  [hidden] { display: none !important; }
-  button {
-    font: inherit;
-    cursor: pointer;
-    border-radius: 8px;
-    border: 1px solid var(--line);
-    background: var(--surface);
-    color: var(--ink);
-    padding: 8px 14px;
-    font-weight: 600;
-    transition: .15s ease;
-  }
-  button:hover:not(:disabled) { border-color: #cbd5e1; background: var(--surface-2); }
-  button:disabled { opacity: .55; cursor: not-allowed; }
-  button.primary {
-    background: var(--accent);
-    color: #fff;
-    border-color: var(--accent);
-  }
-  button.primary:hover:not(:disabled) { background: var(--accent-hover); }
-  button.danger { color: var(--bad); border-color: #fecaca; background: #fff; }
-  button.danger:hover:not(:disabled) { background: var(--bad-bg); }
-  button.sm { padding: 5px 11px; font-size: 12.5px; }
-  input[type="text"], input[type="password"], input[type="file"] {
-    width: 100%;
-    padding: 9px 11px;
-    border: 1px solid var(--line);
-    border-radius: 8px;
-    font: inherit;
-    background: var(--surface);
-    color: var(--ink);
-  }
-  input:focus { outline: 2px solid color-mix(in srgb, var(--accent) 28%, transparent); border-color: var(--accent); }
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Falcon — IVAC User Portal</title>
+    <style>
+      :root {
+        --bg: #f8fafc;
+        --panel: #ffffff;
+        --panel-2: #f1f5f9;
+        --line: #e2e8f0;
+        --line-soft: #f1f5f9;
+        --ink: #0f172a;
+        --muted: #64748b;
+        --muted-2: #94a3b8;
+        --blue: #2563eb;
+        --blue-hover: #1d4ed8;
+        --blue-soft: #eff6ff;
+        --green: #16a34a;
+        --green-soft: #dcfce7;
+        --amber: #d97706;
+        --amber-soft: #fef3c7;
+        --red: #dc2626;
+        --red-soft: #fee2e2;
+        --indigo: #4f46e5;
+        --indigo-soft: #eef2ff;
+        --font: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+        --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      }
+      * { box-sizing: border-box; }
+      html, body { height: 100%; margin: 0; font-family: var(--font); color: var(--ink); background: var(--bg); -webkit-font-smoothing: antialiased; }
+      [hidden] { display: none !important; }
+      button { font: inherit; cursor: pointer; }
+      input, select { font: inherit; }
 
-  /* Login View */
-  .login-wrap {
-    min-height: 100vh;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    padding: 24px;
-  }
-  .login-card {
-    width: 100%;
-    max-width: 400px;
-    background: var(--surface);
-    border: 1px solid var(--line);
-    border-radius: 16px;
-    padding: 28px;
-    box-shadow: var(--shadow);
-  }
-  .login-brand {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    margin-bottom: 18px;
-  }
-  .brand-badge {
-    width: 38px;
-    height: 38px;
-    border-radius: 10px;
-    background: var(--accent);
-    color: #fff;
-    display: grid;
-    place-items: center;
-    font-weight: 800;
-    font-size: 16px;
-  }
-  .login-card h1 { margin: 0; font-size: 19px; }
-  .login-card p { margin: 4px 0 0; color: var(--muted); font-size: 13px; }
-  .field { margin-bottom: 14px; }
-  .field label { display: block; font-size: 12.5px; font-weight: 600; margin-bottom: 5px; color: var(--ink); }
-  .hint { font-size: 12px; color: var(--muted); margin-top: 4px; }
-  .err-box {
-    margin-bottom: 12px;
-    padding: 9px 12px;
-    border-radius: 8px;
-    background: var(--bad-bg);
-    color: var(--bad);
-    font-size: 13px;
-    font-weight: 600;
-  }
+      /* ==================== LOGIN LANDING (DARK FALCON THEME) ==================== */
+      .login-shell {
+        min-height: 100vh;
+        background-color: #050a15;
+        background-image:
+          radial-gradient(circle at 75% 45%, rgba(14, 165, 233, 0.16), transparent 45%),
+          radial-gradient(circle at 20% 80%, rgba(99, 102, 241, 0.14), transparent 45%),
+          linear-gradient(to right, rgba(255, 255, 255, 0.03) 1px, transparent 1px),
+          linear-gradient(to bottom, rgba(255, 255, 255, 0.03) 1px, transparent 1px);
+        background-size: 100% 100%, 100% 100%, 44px 44px, 44px 44px;
+        color: #f8fafc;
+        display: flex;
+        flex-direction: column;
+      }
+      .login-nav {
+        max-width: 1180px;
+        width: 100%;
+        margin: 0 auto;
+        padding: 18px 28px;
+        display: flex;
+        align-items: center;
+        gap: 32px;
+      }
+      .login-brand {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        font-weight: 700;
+        font-size: 17px;
+        color: #ffffff;
+        text-decoration: none;
+      }
+      .login-links {
+        display: flex;
+        align-items: center;
+        gap: 24px;
+        font-size: 13.5px;
+        color: #94a3b8;
+      }
+      .login-links a {
+        color: inherit;
+        text-decoration: none;
+        transition: color 0.15s;
+      }
+      .login-links a:hover { color: #ffffff; }
+      .login-hero {
+        flex: 1;
+        max-width: 1120px;
+        width: 100%;
+        margin: 0 auto;
+        padding: 36px 28px 64px;
+        display: grid;
+        grid-template-columns: 1.15fr 0.85fr;
+        align-items: center;
+        gap: 48px;
+      }
+      .hero-pill {
+        display: inline-flex;
+        align-items: center;
+        gap: 8px;
+        padding: 5px 12px;
+        border-radius: 999px;
+        background: rgba(15, 23, 42, 0.8);
+        border: 1px solid rgba(148, 163, 184, 0.22);
+        font-size: 12px;
+        color: #cbd5e1;
+        margin-bottom: 20px;
+      }
+      .hero-pill .dot {
+        width: 7px;
+        height: 7px;
+        border-radius: 50%;
+        background: #38bdf8;
+        box-shadow: 0 0 8px #38bdf8;
+      }
+      .hero-title {
+        font-size: clamp(32px, 4.2vw, 48px);
+        line-height: 1.12;
+        font-weight: 800;
+        letter-spacing: -0.025em;
+        margin: 0 0 18px;
+        color: #ffffff;
+      }
+      .hero-title .accent {
+        background: linear-gradient(90deg, #60a5fa, #a5b4fc);
+        -webkit-background-clip: text;
+        -webkit-text-fill-color: transparent;
+      }
+      .hero-desc {
+        font-size: 15.5px;
+        line-height: 1.6;
+        color: #94a3b8;
+        max-width: 480px;
+        margin: 0 0 28px;
+      }
+      .hero-actions {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        flex-wrap: wrap;
+      }
+      .btn-hero-white {
+        display: inline-flex;
+        align-items: center;
+        gap: 8px;
+        padding: 10px 18px;
+        border-radius: 9px;
+        border: none;
+        background: #ffffff;
+        color: #0f172a;
+        font-size: 13.5px;
+        font-weight: 600;
+        text-decoration: none;
+      }
+      .badge-new {
+        background: #facc15;
+        color: #0f172a;
+        font-size: 10px;
+        font-weight: 800;
+        padding: 2px 6px;
+        border-radius: 5px;
+      }
+      .btn-hero-dark {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        padding: 10px 18px;
+        border-radius: 9px;
+        border: 1px solid rgba(148, 163, 184, 0.28);
+        background: rgba(15, 23, 42, 0.7);
+        color: #e2e8f0;
+        font-size: 13.5px;
+        font-weight: 500;
+        text-decoration: none;
+      }
+      .signin-card {
+        background: rgba(13, 20, 38, 0.92);
+        border: 1px solid rgba(148, 163, 184, 0.16);
+        border-radius: 16px;
+        padding: 28px;
+        box-shadow: 0 24px 60px rgba(0, 0, 0, 0.55), 0 0 40px rgba(56, 189, 248, 0.08);
+      }
+      .signin-top {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        margin-bottom: 10px;
+      }
+      .signin-title-wrap {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+      }
+      .signin-title-wrap h2 {
+        margin: 0;
+        font-size: 19px;
+        font-weight: 700;
+        color: #ffffff;
+      }
+      .lang-toggle {
+        display: inline-flex;
+        padding: 2px;
+        border-radius: 999px;
+        background: rgba(30, 41, 59, 0.85);
+        border: 1px solid rgba(148, 163, 184, 0.2);
+      }
+      .lang-toggle button {
+        border: none;
+        background: transparent;
+        color: #94a3b8;
+        font-size: 11px;
+        font-weight: 600;
+        padding: 4px 10px;
+        border-radius: 999px;
+      }
+      .lang-toggle button.active {
+        background: #334155;
+        color: #ffffff;
+      }
+      .signin-sub {
+        margin: 0 0 22px;
+        font-size: 13px;
+        line-height: 1.5;
+        color: #94a3b8;
+      }
+      .dark-field {
+        margin-bottom: 16px;
+      }
+      .dark-field label {
+        display: block;
+        font-size: 12.5px;
+        font-weight: 600;
+        color: #e2e8f0;
+        margin-bottom: 7px;
+      }
+      .dark-input-wrap {
+        position: relative;
+        display: flex;
+        align-items: center;
+      }
+      .dark-input-wrap .ico {
+        position: absolute;
+        left: 12px;
+        color: #64748b;
+        display: flex;
+        pointer-events: none;
+      }
+      .dark-input-wrap input {
+        width: 100%;
+        padding: 11px 38px 11px 36px;
+        border-radius: 9px;
+        border: 1px solid rgba(148, 163, 184, 0.2);
+        background: rgba(30, 41, 59, 0.55);
+        color: #ffffff;
+        font-size: 13.5px;
+        outline: none;
+      }
+      .dark-input-wrap input:focus {
+        border-color: #38bdf8;
+        box-shadow: 0 0 0 3px rgba(56, 189, 248, 0.16);
+      }
+      .dark-input-wrap .eye-btn {
+        position: absolute;
+        right: 10px;
+        border: none;
+        background: transparent;
+        color: #64748b;
+        padding: 4px;
+        display: flex;
+      }
+      .btn-signin-grad {
+        width: 100%;
+        padding: 12px;
+        margin-top: 6px;
+        border: none;
+        border-radius: 9px;
+        background: linear-gradient(90deg, #06b6d4 0%, #6366f1 100%);
+        color: #ffffff;
+        font-size: 14px;
+        font-weight: 700;
+        box-shadow: 0 8px 24px rgba(56, 189, 248, 0.25);
+      }
+      .btn-signin-grad:hover { filter: brightness(1.07); }
+      .signin-err {
+        margin-bottom: 12px;
+        padding: 9px 12px;
+        border-radius: 8px;
+        background: rgba(220, 38, 38, 0.16);
+        border: 1px solid rgba(248, 113, 113, 0.35);
+        color: #fca5a5;
+        font-size: 12.5px;
+      }
+      .signin-foot {
+        margin-top: 18px;
+        padding-top: 16px;
+        border-top: 1px solid rgba(148, 163, 184, 0.14);
+        text-align: center;
+        font-size: 12.5px;
+        color: #94a3b8;
+      }
+      .signin-foot span { color: #38bdf8; font-weight: 600; }
 
-  /* Side-Panel Workspace */
-  .app-layout {
-    display: grid;
-    grid-template-columns: 250px 1fr;
-    min-height: 100vh;
-  }
-  .sidebar {
-    background: var(--surface);
-    border-right: 1px solid var(--line);
-    padding: 20px 14px;
-    display: flex;
-    flex-direction: column;
-    gap: 18px;
-  }
-  .side-brand {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    padding: 0 6px;
-  }
-  .side-brand h2 { margin: 0; font-size: 16px; }
-  .side-user {
-    background: var(--accent-soft);
-    color: var(--accent);
-    border-radius: 10px;
-    padding: 10px 12px;
-    font-weight: 700;
-    font-size: 13px;
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-  }
-  .nav-list {
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
-  }
-  .nav-btn {
-    width: 100%;
-    text-align: left;
-    border: 1px solid transparent;
-    background: transparent;
-    padding: 10px 12px;
-    border-radius: 9px;
-    font-weight: 600;
-    color: var(--muted);
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-  }
-  .nav-btn:hover { background: var(--surface-2); color: var(--ink); }
-  .nav-btn.active {
-    background: var(--accent-soft);
-    color: var(--accent);
-    border-color: color-mix(in srgb, var(--accent) 22%, transparent);
-  }
-  .side-footer { margin-top: auto; display: flex; flex-direction: column; gap: 8px; }
-  .conn-line { font-size: 12px; color: var(--muted); padding: 0 6px; display: flex; align-items: center; gap: 6px; }
-  .dot { width: 8px; height: 8px; border-radius: 999px; background: #94a3b8; display: inline-block; }
-  .dot.on { background: #22c55e; }
+      /* ==================== APP SHELL (LIGHT FALCON SAAS) ==================== */
+      .app-shell {
+        display: flex;
+        min-height: 100vh;
+        background: var(--bg);
+      }
+      .sidebar {
+        width: 216px;
+        flex-shrink: 0;
+        background: #ffffff;
+        border-right: 1px solid var(--line);
+        display: flex;
+        flex-direction: column;
+        padding: 14px 10px;
+        position: sticky;
+        top: 0;
+        height: 100vh;
+      }
+      .sb-brand {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        padding: 4px 8px 14px;
+      }
+      .sb-brand-name {
+        font-size: 15px;
+        font-weight: 800;
+        line-height: 1.15;
+        color: var(--ink);
+      }
+      .sb-brand-sub {
+        font-size: 11px;
+        color: var(--muted);
+      }
+      .sb-section {
+        margin-top: 12px;
+      }
+      .sb-label {
+        font-size: 10.5px;
+        font-weight: 700;
+        letter-spacing: 0.06em;
+        color: var(--muted-2);
+        padding: 0 10px 6px;
+        text-transform: uppercase;
+      }
+      .sb-nav {
+        display: flex;
+        flex-direction: column;
+        gap: 2px;
+      }
+      .sb-item {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        width: 100%;
+        padding: 8px 10px;
+        border: none;
+        border-radius: 8px;
+        background: transparent;
+        color: #334155;
+        font-size: 13px;
+        font-weight: 500;
+        text-align: left;
+      }
+      .sb-item:hover { background: #f8fafc; color: var(--ink); }
+      .sb-item.active {
+        background: #eef2ff;
+        color: #2563eb;
+        font-weight: 600;
+      }
+      .sb-item svg { width: 16px; height: 16px; flex-shrink: 0; opacity: 0.85; }
+      .sb-spacer { flex: 1; }
+      .sb-user {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        padding: 10px 8px 4px;
+        border-top: 1px solid var(--line-soft);
+      }
+      .sb-avatar {
+        position: relative;
+        width: 32px;
+        height: 32px;
+        border-radius: 50%;
+        background: #dbeafe;
+        color: #1d4ed8;
+        font-weight: 700;
+        font-size: 13px;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        flex-shrink: 0;
+      }
+      .sb-avatar .online-dot {
+        position: absolute;
+        top: 0;
+        right: 0;
+        width: 8px;
+        height: 8px;
+        border-radius: 50%;
+        background: #f59e0b;
+        border: 2px solid #ffffff;
+      }
+      .sb-user-info { min-width: 0; flex: 1; }
+      .sb-user-name { font-size: 13px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+      .sb-user-role { font-size: 11px; color: var(--muted); }
+      .sb-logout {
+        border: none;
+        background: transparent;
+        color: var(--muted);
+        padding: 4px;
+        border-radius: 6px;
+        font-size: 12px;
+      }
+      .sb-logout:hover { background: var(--panel-2); color: var(--red); }
 
-  .main {
-    padding: 26px 28px;
-    max-width: 980px;
-    width: 100%;
-  }
-  .page-hd {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 12px;
-    flex-wrap: wrap;
-    margin-bottom: 18px;
-  }
-  .page-hd h1 { margin: 0; font-size: 21px; }
-  .page-hd p { margin: 2px 0 0; color: var(--muted); font-size: 13px; }
+      /* ==================== MAIN WORKSPACE ==================== */
+      .workspace {
+        flex: 1;
+        min-width: 0;
+        padding: 18px 24px 36px;
+      }
 
-  .card {
-    background: var(--surface);
-    border: 1px solid var(--line);
-    border-radius: var(--radius);
-    padding: 18px;
-    box-shadow: var(--shadow);
-    margin-bottom: 14px;
-  }
-  .profile-hd {
-    display: flex;
-    align-items: flex-start;
-    justify-content: space-between;
-    gap: 12px;
-    flex-wrap: wrap;
-    margin-bottom: 10px;
-  }
-  .profile-title { font-size: 16px; font-weight: 700; margin: 0; }
-  .profile-meta { font-size: 12.5px; color: var(--muted); margin-top: 2px; }
-  .status-pill {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    padding: 4px 10px;
-    border-radius: 999px;
-    font-size: 12px;
-    font-weight: 700;
-    background: var(--surface-2);
-    color: var(--muted);
-    border: 1px solid var(--line);
-  }
-  .status-pill.running, .status-pill.starting { background: #e0f2fe; color: #0369a1; border-color: #bae6fd; }
-  .status-pill.needs-otp, .status-pill.scheduled { background: var(--warn-bg); color: var(--warn); border-color: #fde68a; }
-  .status-pill.payment, .status-pill.done { background: var(--ok-bg); color: var(--ok); border-color: #bbf7d0; }
-  .status-pill.error { background: var(--bad-bg); color: var(--bad); border-color: #fecaca; }
+      /* Filter Toolbar */
+      .toolbar {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        flex-wrap: wrap;
+        margin-bottom: 14px;
+      }
+      .toolbar-left, .toolbar-right {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        flex-wrap: wrap;
+      }
+      .pill-btn {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        padding: 6px 11px;
+        border-radius: 7px;
+        border: 1px solid var(--line);
+        background: #ffffff;
+        color: var(--ink);
+        font-size: 12.5px;
+        font-weight: 500;
+      }
+      .pill-btn.active {
+        border-color: #93c5fd;
+        background: #eff6ff;
+        color: #1d4ed8;
+        font-weight: 600;
+      }
+      .search-box {
+        position: relative;
+        display: flex;
+        align-items: center;
+      }
+      .search-box svg {
+        position: absolute;
+        left: 9px;
+        color: var(--muted-2);
+        width: 14px;
+        height: 14px;
+        pointer-events: none;
+      }
+      .search-box input {
+        padding: 6px 28px 6px 28px;
+        border-radius: 7px;
+        border: 1px solid var(--line);
+        background: #ffffff;
+        font-size: 12.5px;
+        width: 210px;
+        outline: none;
+      }
+      .search-box input:focus { border-color: #93c5fd; }
+      .search-kbd {
+        position: absolute;
+        right: 7px;
+        font-size: 10px;
+        color: var(--muted);
+        border: 1px solid var(--line);
+        border-radius: 4px;
+        padding: 0 5px;
+        background: var(--bg);
+      }
+      .seg-wrap {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        font-size: 11px;
+        color: var(--muted);
+        font-weight: 600;
+      }
+      .seg {
+        display: inline-flex;
+        background: #ffffff;
+        border: 1px solid var(--line);
+        border-radius: 7px;
+        padding: 2px;
+      }
+      .seg button {
+        border: none;
+        background: transparent;
+        padding: 4px 10px;
+        font-size: 12px;
+        border-radius: 5px;
+        color: var(--muted);
+      }
+      .seg button.active {
+        background: var(--panel-2);
+        color: var(--ink);
+        font-weight: 600;
+      }
 
-  .status-detail {
-    padding: 10px 12px;
-    background: var(--surface-2);
-    border: 1px solid var(--line);
-    border-radius: 9px;
-    font-size: 13px;
-    margin-bottom: 10px;
-  }
-  .docs-row { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
-  .doc-tag {
-    background: var(--surface-2);
-    border: 1px solid var(--line);
-    border-radius: 999px;
-    padding: 3px 10px;
-    font-size: 12px;
-    font-weight: 600;
-  }
-  .doc-tag.primary { background: var(--accent-soft); color: var(--accent); border-color: color-mix(in srgb, var(--accent) 25%, transparent); }
+      /* Table Card */
+      .table-card {
+        background: #ffffff;
+        border: 1px solid var(--line);
+        border-radius: 10px;
+        overflow-x: auto;
+      }
+      table.falcon-table {
+        width: 100%;
+        border-collapse: collapse;
+        font-size: 12.5px;
+      }
+      table.falcon-table th {
+        text-align: left;
+        padding: 10px 12px;
+        font-size: 10.5px;
+        font-weight: 700;
+        letter-spacing: 0.04em;
+        color: var(--muted);
+        border-bottom: 1px solid var(--line);
+        background: #ffffff;
+        white-space: nowrap;
+      }
+      table.falcon-table td {
+        padding: 12px 12px;
+        border-bottom: 1px solid var(--line-soft);
+        vertical-align: top;
+      }
+      table.falcon-table tr:last-child td { border-bottom: none; }
+      table.falcon-table tr:hover td { background: #fafcff; }
+      .cell-num { color: var(--muted); font-weight: 600; width: 34px; }
+      .status-dot {
+        display: inline-block;
+        width: 7px;
+        height: 7px;
+        border-radius: 50%;
+        margin-right: 6px;
+      }
+      .dot-green { background: #16a34a; }
+      .dot-red { background: #dc2626; }
+      .dot-amber { background: #f59e0b; }
+      .dot-blue { background: #2563eb; }
+      .dot-gray { background: #94a3b8; }
+      .mono { font-family: var(--mono); }
+      .copy-btn {
+        border: none;
+        background: transparent;
+        color: var(--muted-2);
+        padding: 2px 4px;
+        font-size: 11px;
+        vertical-align: middle;
+      }
+      .copy-btn:hover { color: var(--blue); }
+      .sub-line {
+        font-size: 11.5px;
+        color: var(--muted);
+        margin-top: 2px;
+      }
+      .app-row {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        margin-bottom: 3px;
+        font-size: 12px;
+      }
+      .app-row:last-child { margin-bottom: 0; }
+      .badge {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        padding: 2px 8px;
+        border-radius: 6px;
+        font-size: 11.5px;
+        font-weight: 600;
+        white-space: nowrap;
+      }
+      .b-red { background: var(--red-soft); color: var(--red); }
+      .b-green { background: var(--green-soft); color: var(--green); }
+      .b-blue { background: var(--blue-soft); color: var(--blue); }
+      .b-amber { background: var(--amber-soft); color: #b45309; }
+      .b-gray { background: var(--panel-2); color: #475569; }
+      .b-indigo { background: #4f46e5; color: #ffffff; }
+      .otp-inline {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        margin-top: 6px;
+      }
+      .otp-inline input {
+        width: 110px;
+        padding: 4px 8px;
+        border: 1px solid #f59e0b;
+        border-radius: 6px;
+        font-size: 12px;
+        font-family: var(--mono);
+      }
+      .btn-xs {
+        padding: 4px 9px;
+        border-radius: 6px;
+        border: 1px solid var(--line);
+        background: #ffffff;
+        font-size: 11.5px;
+        font-weight: 600;
+        color: var(--ink);
+      }
+      .btn-xs.primary { background: var(--blue); border-color: var(--blue); color: #ffffff; }
+      .btn-xs.danger { color: var(--red); border-color: #fecaca; }
+      .table-foot {
+        text-align: center;
+        padding: 14px;
+        font-size: 11.5px;
+        color: var(--muted-2);
+      }
 
-  .otp-panel {
-    padding: 12px;
-    border-radius: 10px;
-    background: #fffbeb;
-    border: 1.5px solid #f59e0b;
-    margin-bottom: 10px;
-    display: flex;
-    gap: 8px;
-    align-items: center;
-    flex-wrap: wrap;
-  }
-  .otp-panel input { max-width: 170px; font-weight: 700; letter-spacing: 2px; }
-  .pay-panel {
-    padding: 12px;
-    border-radius: 10px;
-    background: #f0fdf4;
-    border: 1.5px solid #22c55e;
-    margin-bottom: 10px;
-  }
-  .pay-row { display: flex; gap: 8px; margin-top: 8px; }
-  .pay-row input { font-family: monospace; font-size: 12px; }
+      /* Add Web File Card */
+      .form-card {
+        max-width: 560px;
+        background: #ffffff;
+        border: 1px solid var(--line);
+        border-radius: 12px;
+        padding: 24px;
+        box-shadow: 0 4px 20px rgba(15, 23, 42, 0.04);
+      }
+      .form-card h2 { margin: 0 0 18px; font-size: 18px; font-weight: 700; }
+      .grid-2 {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 12px;
+        margin-bottom: 16px;
+      }
+      .field-label {
+        display: block;
+        font-size: 12px;
+        font-weight: 600;
+        color: #334155;
+        margin-bottom: 6px;
+      }
+      .text-input {
+        width: 100%;
+        padding: 9px 11px;
+        border-radius: 8px;
+        border: 1px solid var(--line);
+        background: #ffffff;
+        font-size: 13px;
+        outline: none;
+      }
+      .text-input:focus { border-color: var(--blue); box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.1); }
+      .helper-text { font-size: 11.5px; color: var(--muted); margin: 0 0 8px; }
+      .dropzone {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        padding: 12px 14px;
+        border: 1.5px dashed #cbd5e1;
+        border-radius: 9px;
+        background: #fafcff;
+        cursor: pointer;
+      }
+      .dropzone.dragover { border-color: var(--blue); background: #eff6ff; }
+      .dz-left { display: flex; align-items: center; gap: 10px; font-size: 12.5px; font-weight: 600; }
+      .dz-icon {
+        width: 30px;
+        height: 30px;
+        border-radius: 7px;
+        background: #e0edff;
+        color: var(--blue);
+        display: flex;
+        align-items: center;
+        justify-content: center;
+      }
+      .file-chips { display: flex; flex-direction: column; gap: 6px; margin-top: 10px; }
+      .file-chip {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        padding: 7px 10px;
+        border-radius: 7px;
+        border: 1px solid var(--line);
+        background: #f8fafc;
+        font-size: 12px;
+      }
+      .form-actions {
+        display: flex;
+        justify-content: flex-end;
+        gap: 10px;
+        margin-top: 18px;
+      }
+      .btn-primary {
+        padding: 9px 18px;
+        border-radius: 8px;
+        border: none;
+        background: var(--blue);
+        color: #ffffff;
+        font-size: 13px;
+        font-weight: 600;
+      }
+      .btn-primary:hover { background: var(--blue-hover); }
 
-  .card-actions { display: flex; gap: 8px; flex-wrap: wrap; }
-  .form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
-  .pdf-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-top: 6px; }
-  .empty-box {
-    text-align: center;
-    padding: 36px 20px;
-    color: var(--muted);
-  }
+      /* Payment 2-Column Layout */
+      .payment-grid {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 20px;
+        align-items: start;
+      }
+      .panel-card {
+        background: #ffffff;
+        border: 1px solid var(--line);
+        border-radius: 12px;
+        padding: 20px;
+        box-shadow: 0 2px 12px rgba(15, 23, 42, 0.03);
+      }
+      .panel-card h3 { margin: 0 0 16px; font-size: 16px; font-weight: 700; }
+      .pm-item {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        padding: 12px 14px;
+        border: 1px solid var(--line);
+        border-radius: 9px;
+        background: #f8fafc;
+        margin-bottom: 10px;
+      }
+      .switch {
+        position: relative;
+        width: 36px;
+        height: 20px;
+        border-radius: 999px;
+        background: #cbd5e1;
+        border: none;
+        transition: background 0.15s;
+      }
+      .switch.on { background: var(--blue); }
+      .switch::after {
+        content: "";
+        position: absolute;
+        top: 2px;
+        left: 2px;
+        width: 16px;
+        height: 16px;
+        border-radius: 50%;
+        background: #ffffff;
+        transition: transform 0.15s;
+      }
+      .switch.on::after { transform: translateX(16px); }
 
-  .toast-stack {
-    position: fixed;
-    right: 18px;
-    bottom: 18px;
-    display: flex;
-    flex-direction: column;
-    gap: 8px;
-    z-index: 99;
-  }
-  .toast {
-    background: #0f172a;
-    color: #fff;
-    padding: 10px 14px;
-    border-radius: 9px;
-    font-size: 13px;
-    font-weight: 600;
-    box-shadow: 0 8px 24px rgba(0, 0, 0, .2);
-  }
-  .toast.ok { background: #14532d; }
-  .toast.err { background: #7f1d1d; }
+      /* Billing / Page Header */
+      .page-hd {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        margin-bottom: 14px;
+        flex-wrap: wrap;
+      }
+      .page-hd-left { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
+      .page-hd h2 { margin: 0; font-size: 18px; font-weight: 700; }
+      .tabs-bar {
+        display: flex;
+        gap: 20px;
+        border-bottom: 1px solid var(--line);
+        margin-bottom: 14px;
+      }
+      .tab-btn {
+        border: none;
+        background: transparent;
+        padding: 8px 2px;
+        font-size: 13px;
+        font-weight: 600;
+        color: var(--muted);
+        border-bottom: 2px solid transparent;
+      }
+      .tab-btn.active {
+        color: var(--ink);
+        border-bottom-color: var(--ink);
+      }
 
-  @media (max-width: 780px) {
-    .app-layout { grid-template-columns: 1fr; }
-    .sidebar { border-right: 0; border-bottom: 1px solid var(--line); }
-    .form-grid, .pdf-grid { grid-template-columns: 1fr; }
-  }
-</style>
-</head>
-<body>
+      /* Toast */
+      .toast {
+        position: fixed;
+        right: 20px;
+        bottom: 20px;
+        background: #0f172a;
+        color: #ffffff;
+        padding: 10px 16px;
+        border-radius: 9px;
+        font-size: 13px;
+        font-weight: 500;
+        box-shadow: 0 12px 30px rgba(0, 0, 0, 0.25);
+        z-index: 999;
+      }
 
-<!-- Login Screen -->
-<div class="login-wrap" id="loginView">
-  <div class="login-card">
-    <div class="login-brand">
-      <div class="brand-badge">IV</div>
-      <div>
-        <h1>IVAC User Portal</h1>
-        <p>Sign in to upload your Webfile PDFs and track live status</p>
-      </div>
-    </div>
-    <div class="err-box" id="loginError" hidden></div>
-    <form id="loginForm">
-      <div class="field">
-        <label for="loginUsername">Username</label>
-        <input id="loginUsername" type="text" required autocomplete="username" placeholder="Enter your username">
-      </div>
-      <div class="field">
-        <label for="loginPassword">Password</label>
-        <input id="loginPassword" type="password" required autocomplete="current-password" placeholder="Enter your password">
-      </div>
-      <button type="submit" class="primary" id="loginSubmitBtn" style="width:100%;">Sign In</button>
-    </form>
-  </div>
-</div>
-
-<!-- Side-Panel Workspace -->
-<div class="app-layout" id="appView" hidden>
-  <aside class="sidebar">
-    <div class="side-brand">
-      <div class="brand-badge">IV</div>
-      <div>
-        <h2>User Portal</h2>
-        <div class="hint" style="margin:0;">Upload &amp; Live Status</div>
-      </div>
-    </div>
-    <div class="side-user">
-      <span id="sidebarUsername">@user</span>
-      <span style="font-size:11px; opacity:.85;" id="sidebarCount">0 profiles</span>
-    </div>
-    <nav class="nav-list" aria-label="User navigation">
-      <button type="button" class="nav-btn active" data-tab="profiles">
-        <span>My Profiles</span>
-        <span id="navCountBadge">0</span>
-      </button>
-      <button type="button" class="nav-btn" data-tab="add">
-        <span>+ Upload / Add Profile</span>
-      </button>
-    </nav>
-    <div class="side-footer">
-      <div class="conn-line">
-        <span class="dot" id="connDot"></span>
-        <span id="connText">Connecting…</span>
-      </div>
-      <button type="button" id="logoutBtn">Sign Out</button>
-    </div>
-  </aside>
-
-  <main class="main">
-    <!-- Tab 1: My Profiles & Status -->
-    <section id="tabProfiles">
-      <div class="page-hd">
-        <div>
-          <h1>My Profiles &amp; Status</h1>
-          <p>View your uploaded Webfile profiles and what is currently happening.</p>
+      @media (max-width: 900px) {
+        .login-hero { grid-template-columns: 1fr; padding-top: 20px; }
+        .payment-grid, .grid-2 { grid-template-columns: 1fr; }
+        .app-shell { flex-direction: column; }
+        .sidebar { width: 100%; height: auto; position: static; }
+      }
+    </style>
+  </head>
+  <body>
+    <!-- ==================== 1. LOGIN VIEW ==================== -->
+    <div id="loginView" class="login-shell">
+      <nav class="login-nav">
+        <a href="/user" class="login-brand">
+          <svg width="24" height="24" viewBox="0 0 24 24" fill="none">
+            <rect width="24" height="24" rx="6" fill="#1e293b"/>
+            <path d="M5 15.5C8.5 14 11 10.5 12 6c2.5 1.8 5 4.2 7 7.5-3.2-.5-5.6.3-7.5 2-1.8 1.6-4.2 2-6.5 0z" fill="#f59e0b"/>
+            <path d="M8 17.5c3-1 5.5-2.5 8-5.5" stroke="#fde68a" stroke-width="1.4" stroke-linecap="round"/>
+          </svg>
+          <span>Falcon</span>
+        </a>
+        <div class="login-links">
+          <a href="#features" onclick="return false">Features</a>
+          <a href="#how" onclick="return false">How it works</a>
+          <a href="#app" onclick="return false">Android app</a>
+          <a href="#contact" onclick="return false">Contact</a>
         </div>
-        <button type="button" class="primary" id="goToAddBtn">+ Add New Profile</button>
-      </div>
-      <div id="profilesList"></div>
-    </section>
+      </nav>
 
-    <!-- Tab 2: Add / Edit Profile -->
-    <section id="tabAdd" hidden>
-      <div class="page-hd">
+      <main class="login-hero">
         <div>
-          <h1 id="formTitle">Upload / Add Profile</h1>
-          <p id="formSubtitle">Add your IVAC login details and Webfile PDFs (max 4 files, up to 500 KB each).</p>
+          <div class="hero-pill">
+            <span class="dot"></span>
+            <span id="heroPillText">Visa automation · SMS forwarding</span>
+          </div>
+          <h1 class="hero-title" id="heroHeading">
+            Indian visa appointment booking <span class="accent">for agencies</span>
+          </h1>
+          <p class="hero-desc" id="heroDesc">
+            Falcon Visa helps agencies in Bangladesh manage IVAC webfiles, appointment bookings and payments in one dashboard.
+          </p>
+          <div class="hero-actions">
+            <button type="button" class="btn-hero-white" onclick="showToast('Android SMS forwarding app is managed by your admin.')">
+              <span>⬇ Download the app</span>
+              <span class="badge-new">New</span>
+            </button>
+            <button type="button" class="btn-hero-dark" onclick="showToast('Please contact your portal administrator for support.')">
+              <span>Talk to us →</span>
+            </button>
+          </div>
         </div>
-        <button type="button" id="cancelFormBtn">← Back to Profiles</button>
-      </div>
 
-      <div class="card">
-        <div class="err-box" id="formError" hidden></div>
-        <form id="profileForm">
-          <div class="form-grid">
-            <div class="field">
-              <label for="profName">Profile Name</label>
-              <input id="profName" type="text" required placeholder="e.g. family-1" pattern="[A-Za-z0-9][A-Za-z0-9 _-]{0,39}">
-              <div class="hint">Letters, numbers, spaces, - or _.</div>
+        <section class="signin-card">
+          <div class="signin-top">
+            <div class="signin-title-wrap">
+              <svg width="26" height="26" viewBox="0 0 24 24" fill="none">
+                <rect width="24" height="24" rx="7" fill="#1e293b"/>
+                <path d="M5 15.5C8.5 14 11 10.5 12 6c2.5 1.8 5 4.2 7 7.5-3.2-.5-5.6.3-7.5 2-1.8 1.6-4.2 2-6.5 0z" fill="#f59e0b"/>
+              </svg>
+              <h2 id="signinTitle">Welcome back</h2>
             </div>
-            <div class="field">
-              <label for="profNumber">IVAC Mobile Number</label>
-              <input id="profNumber" type="text" required placeholder="01XXXXXXXXX" pattern="01\d{9}">
-              <div class="hint">11-digit BD mobile number starting with 01.</div>
+            <div class="lang-toggle" role="group" aria-label="Language">
+              <button type="button" id="langEn" class="active">English</button>
+              <button type="button" id="langBn">বাংলা</button>
             </div>
           </div>
-          <div class="field">
-            <label for="profPassword">IVAC Portal Password</label>
-            <input id="profPassword" type="password" placeholder="Enter IVAC account password">
-            <div class="hint" id="passwordHint">Required for new profiles. Leave blank while editing to keep existing password.</div>
-          </div>
+          <p class="signin-sub" id="signinSub">Sign in with your Falcon account's phone number and password.</p>
+          <div id="loginError" class="signin-err" hidden></div>
 
-          <div class="field">
-            <label>Webfile PDFs (Primary + up to 3 Companions)</label>
-            <div class="pdf-grid">
-              <div>
-                <label for="pdf1" style="font-weight:600; font-size:12px;">01 Primary PDF *</label>
-                <input id="pdf1" type="file" accept=".pdf,application/pdf">
-              </div>
-              <div>
-                <label for="pdf2" style="font-weight:600; font-size:12px;">02 Companion PDF</label>
-                <input id="pdf2" type="file" accept=".pdf,application/pdf">
-              </div>
-              <div>
-                <label for="pdf3" style="font-weight:600; font-size:12px;">03 Companion PDF</label>
-                <input id="pdf3" type="file" accept=".pdf,application/pdf">
-              </div>
-              <div>
-                <label for="pdf4" style="font-weight:600; font-size:12px;">04 Companion PDF</label>
-                <input id="pdf4" type="file" accept=".pdf,application/pdf">
+          <form id="loginForm">
+            <div class="dark-field">
+              <label for="loginUsername" id="lblUser">Phone number</label>
+              <div class="dark-input-wrap">
+                <span class="ico">
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                    <rect x="5" y="2" width="14" height="20" rx="2"/><line x1="12" y1="18" x2="12.01" y2="18"/>
+                  </svg>
+                </span>
+                <input id="loginUsername" type="text" required autocomplete="username" placeholder="01XXXXXXXXX" />
               </div>
             </div>
-            <div class="hint" id="pdfHint">Upload at least the Primary Webfile PDF (max 500 KB per PDF).</div>
+            <div class="dark-field">
+              <label for="loginPassword" id="lblPass">Password</label>
+              <div class="dark-input-wrap">
+                <span class="ico">
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                    <rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>
+                  </svg>
+                </span>
+                <input id="loginPassword" type="password" required autocomplete="current-password" placeholder="Your password" />
+                <button type="button" class="eye-btn" id="toggleLoginPass" aria-label="Toggle password">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                    <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/>
+                  </svg>
+                </button>
+              </div>
+            </div>
+            <button type="submit" class="btn-signin-grad" id="signinBtn">Sign In</button>
+          </form>
+
+          <div class="signin-foot" id="signinFoot">
+            No account yet? <span>Contact the admin</span>
+          </div>
+        </section>
+      </main>
+    </div>
+
+    <!-- ==================== 2. AUTHENTICATED APP SHELL ==================== -->
+    <div id="appShell" class="app-shell" hidden>
+      <aside class="sidebar">
+        <div class="sb-brand">
+          <svg width="26" height="26" viewBox="0 0 24 24" fill="none">
+            <rect width="24" height="24" rx="7" fill="#0f172a"/>
+            <path d="M5 15.5C8.5 14 11 10.5 12 6c2.5 1.8 5 4.2 7 7.5-3.2-.5-5.6.3-7.5 2-1.8 1.6-4.2 2-6.5 0z" fill="#f59e0b"/>
+          </svg>
+          <div>
+            <div class="sb-brand-name">Falcon</div>
+            <div class="sb-brand-sub">IVAC automation</div>
+          </div>
+        </div>
+
+        <div class="sb-section">
+          <div class="sb-label">WORK</div>
+          <div class="sb-nav">
+            <button type="button" class="sb-item active" data-tab="dashboard">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="9" rx="1"/><rect x="14" y="3" width="7" height="5" rx="1"/><rect x="14" y="12" width="7" height="9" rx="1"/><rect x="3" y="16" width="7" height="5" rx="1"/></svg>
+              <span>Dashboard</span>
+            </button>
+            <button type="button" class="sb-item" data-tab="add-file">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+              <span>Add file</span>
+            </button>
+            <button type="button" class="sb-item" data-tab="archive">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="21 8 21 21 3 21 3 8"/><rect x="1" y="3" width="22" height="5"/><line x1="10" y1="12" x2="14" y2="12"/></svg>
+              <span>Archive</span>
+            </button>
+            <button type="button" class="sb-item" data-tab="pdf-edit">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
+              <span>PDF edit</span>
+            </button>
+          </div>
+        </div>
+
+        <div class="sb-section">
+          <div class="sb-label">MESSAGES</div>
+          <div class="sb-nav">
+            <button type="button" class="sb-item" data-tab="sms">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+              <span>SMS</span>
+            </button>
+            <button type="button" class="sb-item" data-tab="numbers">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="5" y="2" width="14" height="20" rx="2"/><line x1="12" y1="18" x2="12.01" y2="18"/></svg>
+              <span>My numbers</span>
+            </button>
+          </div>
+        </div>
+
+        <div class="sb-section">
+          <div class="sb-label">MONEY</div>
+          <div class="sb-nav">
+            <button type="button" class="sb-item" data-tab="payment">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="1" y="4" width="22" height="16" rx="2"/><line x1="1" y1="10" x2="23" y2="10"/></svg>
+              <span>Payment</span>
+            </button>
+            <button type="button" class="sb-item" data-tab="billing">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 2v20l2-1 2 1 2-1 2 1 2-1 2 1 2-1 2 1V2l-2 1-2-1-2 1-2-1-2 1-2-1-2 1z"/></svg>
+              <span>Billing</span>
+            </button>
+          </div>
+        </div>
+
+        <div class="sb-section">
+          <div class="sb-label">PEOPLE</div>
+          <div class="sb-nav">
+            <button type="button" class="sb-item" data-tab="team">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+              <span>Team</span>
+            </button>
+            <button type="button" class="sb-item" data-tab="audit">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>
+              <span>Audit log</span>
+            </button>
+          </div>
+        </div>
+
+        <div class="sb-spacer"></div>
+
+        <div class="sb-user">
+          <div class="sb-avatar" id="sbAvatar">
+            <span id="sbAvatarLetter">U</span>
+            <span class="online-dot"></span>
+          </div>
+          <div class="sb-user-info">
+            <div class="sb-user-name" id="sbUserName">User</div>
+            <div class="sb-user-role">Portal User</div>
+          </div>
+          <button type="button" class="sb-logout" id="logoutBtn" title="Sign out">Sign out</button>
+        </div>
+      </aside>
+
+      <main class="workspace">
+        <!-- TAB: DASHBOARD -->
+        <section id="tab-dashboard">
+          <div class="toolbar">
+            <div class="toolbar-left">
+              <button type="button" class="pill-btn" id="filesSummaryPill">0 files · 0 PDFs ⌄</button>
+              <div class="search-box">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+                <input id="dashSearch" type="text" placeholder="Search phone, app id..." />
+                <span class="search-kbd">/</span>
+              </div>
+              <button type="button" class="pill-btn filter-stage" data-filter="all">All <span id="cntAll">0</span></button>
+              <button type="button" class="pill-btn filter-stage" data-filter="running">Login <span id="cntLogin">0</span></button>
+              <button type="button" class="pill-btn filter-stage" data-filter="idle">Prepare <span id="cntPrepare">0</span></button>
+            </div>
+            <div class="toolbar-right">
+              <div class="seg-wrap">
+                <span>GROUP</span>
+                <div class="seg">
+                  <button type="button" class="active" id="grpNone">None</button>
+                  <button type="button" id="grpPerson">Person</button>
+                </div>
+              </div>
+              <span class="pill-btn" id="everyonePill">Everyone</span>
+            </div>
           </div>
 
-          <div style="display:flex; gap:10px; margin-top:16px;">
-            <button type="submit" class="primary" id="saveProfileBtn">Save &amp; Upload</button>
-            <button type="button" id="resetFormBtn">Clear</button>
+          <div class="table-card">
+            <table class="falcon-table">
+              <thead>
+                <tr>
+                  <th>#</th>
+                  <th>FILE</th>
+                  <th>MISSION</th>
+                  <th>APPLICANTS</th>
+                  <th>PROGRESS</th>
+                  <th>PAYMENT</th>
+                  <th style="text-align:right;">ACTIONS</th>
+                </tr>
+              </thead>
+              <tbody id="dashTableBody"></tbody>
+            </table>
           </div>
-        </form>
-      </div>
-    </section>
-  </main>
-</div>
+          <div class="table-foot" id="dashTableFoot">0 files · end of list</div>
+        </section>
 
-<div class="toast-stack" id="toastStack"></div>
+        <!-- TAB: ADD FILE -->
+        <section id="tab-add-file" hidden>
+          <div class="form-card">
+            <h2 id="addFileTitle">Add web file</h2>
+            <form id="addFileForm">
+              <div class="grid-2">
+                <div>
+                  <label class="field-label" for="afPhone">Login Phone No</label>
+                  <input class="text-input" id="afPhone" type="text" required placeholder="01XXXXXXXXX" />
+                </div>
+                <div>
+                  <label class="field-label" for="afPass">Login Password</label>
+                  <input class="text-input" id="afPass" type="text" required placeholder="IVAC password" />
+                </div>
+              </div>
 
-<script>
-(() => {
-  const $ = (s, root = document) => root.querySelector(s);
-  const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;", "'": "&#39;" }[c]));
+              <label class="field-label">Upload PDFs (max 4) *</label>
+              <p class="helper-text">The high commission and visa type are read from the primary PDF, so the application form is required.</p>
 
-  const STATUS_LABELS = {
-    idle: "Ready (Waiting for Admin)",
-    scheduled: "Queued",
-    starting: "Starting…",
-    running: "In Progress",
-    "needs-otp": "Waiting for OTP",
-    payment: "Payment Link Ready",
-    done: "Completed",
-    error: "Stopped / Error",
-    stopped: "Stopped",
-  };
+              <div class="dropzone" id="pdfDropzone">
+                <div class="dz-left">
+                  <div class="dz-icon">
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                      <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/>
+                    </svg>
+                  </div>
+                  <span>Click to choose PDFs, or drop them here</span>
+                </div>
+                <button type="button" class="btn-xs" id="browsePdfBtn">Browse</button>
+                <input id="afFiles" type="file" accept="application/pdf,.pdf" multiple hidden />
+              </div>
 
-  let currentUser = null;
-  let profiles = new Map();
-  let editingName = null;
-  let sse = null;
+              <div id="afFileChips" class="file-chips"></div>
+              <div id="afError" class="sub-line" style="color:var(--red);margin-top:8px;" hidden></div>
 
-  function toast(text, type = "ok", ms = 3200) {
-    const el = document.createElement("div");
-    el.className = `toast ${type}`;
-    el.textContent = text;
-    $("#toastStack").appendChild(el);
-    setTimeout(() => el.remove(), ms);
-  }
-
-  async function api(method, url, body) {
-    const headers = { "x-ivac-panel": "1" };
-    let payload = body;
-    if (body && !(body instanceof FormData)) {
-      headers["content-type"] = "application/json";
-      payload = JSON.stringify(body);
-    }
-    const res = await fetch(url, { method, headers, body: payload });
-    const data = await res.json().catch(() => ({ ok: false, error: res.statusText }));
-    if (!res.ok || data.ok === false) {
-      throw new Error(data.error || `Request failed (${res.status})`);
-    }
-    return data;
-  }
-
-  function showTab(tab) {
-    const isAdd = tab === "add";
-    $("#tabProfiles").hidden = isAdd;
-    $("#tabAdd").hidden = !isAdd;
-    document.querySelectorAll(".nav-btn").forEach((b) => b.classList.toggle("active", b.dataset.tab === tab));
-  }
-
-  function resetForm() {
-    editingName = null;
-    $("#profileForm").reset();
-    $("#formTitle").textContent = "Upload / Add Profile";
-    $("#formSubtitle").textContent = "Add your IVAC login details and Webfile PDFs (max 4 files, up to 500 KB each).";
-    $("#profName").disabled = false;
-    $("#profPassword").required = true;
-    $("#formError").hidden = true;
-  }
-
-  function startEdit(name) {
-    const p = profiles.get(name);
-    if (!p) return;
-    editingName = name;
-    $("#formTitle").textContent = `Update Profile — ${name}`;
-    $("#formSubtitle").textContent = "Update contact number, password, or replace Webfile PDFs.";
-    $("#profName").value = p.name;
-    $("#profName").disabled = true;
-    $("#profNumber").value = p.contactNumber || "";
-    $("#profPassword").value = "";
-    $("#profPassword").required = false;
-    $("#formError").hidden = true;
-    showTab("add");
-  }
-
-  function renderProfiles() {
-    const list = [...profiles.values()];
-    $("#sidebarCount").textContent = `${list.length} profile${list.length === 1 ? "" : "s"}`;
-    $("#navCountBadge").textContent = String(list.length);
-
-    const container = $("#profilesList");
-    if (list.length === 0) {
-      container.innerHTML = `<div class="card empty-box">No profiles uploaded yet. Click <b>+ Add New Profile</b> to upload your Webfile PDFs.</div>`;
-      return;
-    }
-
-    container.innerHTML = list.map((p) => {
-      const state = p.state || "idle";
-      const label = STATUS_LABELS[state] || state;
-      const stepLine = p.step
-        ? `${esc(p.step)}${p.detail ? ` — ${esc(p.detail)}` : ""}`
-        : (state === "idle" ? "Files uploaded. Waiting to be started by Admin." : label);
-      const docsHtml = (p.docs || []).map((d, i) =>
-        `<span class="doc-tag ${d.primary ? "primary" : ""}">${d.primary ? "★ Primary" : `0${i + 1}`}: ${esc(d.file.replace(/^\d{2}\s+/, ""))}</span>`
-      ).join("");
-
-      const otpHtml = p.needsOtp ? `
-        <div class="otp-panel" data-otp-for="${esc(p.name)}">
-          <span style="font-weight:700; color:#92400e;">OTP Requested (sent to ${esc(p.contact || "")}):</span>
-          <input type="text" class="otpInput" inputmode="numeric" maxlength="8" placeholder="Enter OTP">
-          <button type="button" class="primary sm otpSubmitBtn">Submit OTP</button>
-        </div>` : "";
-
-      const payHtml = p.paymentUrl ? `
-        <div class="pay-panel">
-          <b style="color:#166534;">💳 DigiPay Payment Link Ready</b>
-          <div class="pay-row">
-            <input type="text" readonly value="${esc(p.paymentUrl)}">
-            <button type="button" class="primary sm copyPayBtn" data-url="${esc(p.paymentUrl)}">Copy Link</button>
+              <div class="form-actions">
+                <button type="button" class="btn-xs" id="afCancelEdit" hidden>Cancel Edit</button>
+                <button type="submit" class="btn-primary" id="afSubmitBtn">Submit web file</button>
+              </div>
+            </form>
           </div>
-        </div>` : "";
+        </section>
 
-      return `
-        <article class="card" data-profile="${esc(p.name)}">
-          <div class="profile-hd">
+        <!-- TAB: ARCHIVE -->
+        <section id="tab-archive" hidden>
+          <div class="page-hd">
+            <div class="page-hd-left">
+              <h2>Archive</h2>
+              <span class="badge b-gray" id="archiveCountBadge">0 archived</span>
+              <span class="sub-line">Deleted from the dashboard, kept as they were. Read-only.</span>
+            </div>
+            <div class="search-box">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+              <input id="archiveSearch" type="text" placeholder="Search phone, email, reservation..." style="width:260px;" />
+            </div>
+          </div>
+          <div class="table-card">
+            <table class="falcon-table">
+              <thead>
+                <tr>
+                  <th>#</th>
+                  <th>MISSION</th>
+                  <th>LOGIN</th>
+                  <th>STATUS</th>
+                  <th>RESERVATION · APPOINTMENT</th>
+                  <th>INVOICE</th>
+                  <th>ARCHIVED</th>
+                </tr>
+              </thead>
+              <tbody id="archiveTableBody"></tbody>
+            </table>
+          </div>
+        </section>
+
+        <!-- TAB: PAYMENT -->
+        <section id="tab-payment" hidden>
+          <div class="payment-grid">
+            <div class="panel-card">
+              <h3>Add Payment Method</h3>
+              <form id="addPaymentForm">
+                <div style="margin-bottom:14px;">
+                  <label class="field-label" for="pmType">Payment Type</label>
+                  <select id="pmType" class="text-input">
+                    <option value="MFS">MFS</option>
+                    <option value="Card">Card</option>
+                  </select>
+                </div>
+                <div style="margin-bottom:14px;">
+                  <label class="field-label" for="pmProvider">Provider</label>
+                  <select id="pmProvider" class="text-input">
+                    <option value="Rocket">Rocket</option>
+                    <option value="bKash">bKash</option>
+                    <option value="Nagad">Nagad</option>
+                    <option value="Upay">Upay</option>
+                  </select>
+                </div>
+                <div style="margin-bottom:14px;">
+                  <label class="field-label" for="pmNumber">Account Number</label>
+                  <input id="pmNumber" class="text-input" type="text" required placeholder="12-digit account (11-digit mobile + 1 check digit)" />
+                </div>
+                <div style="margin-bottom:16px;">
+                  <label class="field-label" for="pmPin">PIN</label>
+                  <input id="pmPin" class="text-input" type="password" required placeholder="4-digit PIN" />
+                </div>
+                <div style="display:flex;justify-content:flex-end;">
+                  <button type="submit" class="btn-primary">Add</button>
+                </div>
+              </form>
+            </div>
+
+            <div class="panel-card">
+              <h3 id="pmListTitle">Payment Methods (0)</h3>
+              <div id="pmList"></div>
+            </div>
+          </div>
+        </section>
+
+        <!-- TAB: BILLING -->
+        <section id="tab-billing" hidden>
+          <div class="page-hd">
+            <div class="page-hd-left">
+              <h2>Billing</h2>
+              <span class="sub-line" id="billingTeamSub">Showing your team · 1 member</span>
+            </div>
+          </div>
+          <div class="toolbar">
+            <div class="toolbar-left">
+              <select class="pill-btn" id="billingMonthSelect">
+                <option value="month">This month</option>
+                <option value="all">All time</option>
+              </select>
+              <div class="search-box">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+                <input id="billingSearch" type="text" placeholder="Search file phone..." />
+              </div>
+            </div>
+            <div class="toolbar-right">
+              <span class="pill-btn" id="billingDoneCount">0 done file</span>
+            </div>
+          </div>
+          <div class="tabs-bar">
+            <button type="button" class="tab-btn active" id="billTabCharges">Charges</button>
+            <button type="button" class="tab-btn" id="billTabSummary">Summary</button>
+          </div>
+          <div class="table-card">
+            <table class="falcon-table">
+              <thead>
+                <tr>
+                  <th>DONE ON</th>
+                  <th>FILE PHONE</th>
+                  <th>MISSION · VISA</th>
+                  <th>APPLICANTS</th>
+                  <th>MEMBER</th>
+                  <th>APPOINTMENT DATE</th>
+                  <th>INVOICE</th>
+                </tr>
+              </thead>
+              <tbody id="billingTableBody"></tbody>
+            </table>
+          </div>
+        </section>
+
+        <!-- TAB: PDF EDIT -->
+        <section id="tab-pdf-edit" hidden>
+          <div class="panel-card" style="max-width:640px;">
+            <h3>PDF Edit</h3>
+            <p class="helper-text">Replace or update PDF documents for any of your active web files.</p>
+            <div id="pdfEditList"></div>
+          </div>
+        </section>
+
+        <!-- TAB: SMS -->
+        <section id="tab-sms" hidden>
+          <div class="page-hd">
+            <div class="page-hd-left">
+              <h2>SMS</h2>
+              <span class="sub-line">Latest OTP & status messages for your web files.</span>
+            </div>
+          </div>
+          <div class="table-card">
+            <table class="falcon-table">
+              <thead>
+                <tr>
+                  <th>FILE</th>
+                  <th>LATEST OTP</th>
+                  <th>STATUS</th>
+                  <th>UPDATED</th>
+                </tr>
+              </thead>
+              <tbody id="smsTableBody"></tbody>
+            </table>
+          </div>
+        </section>
+
+        <!-- TAB: MY NUMBERS -->
+        <section id="tab-numbers" hidden>
+          <div class="panel-card" style="max-width:640px;">
+            <h3>My Numbers</h3>
+            <p class="helper-text">Phone numbers registered with your active IVAC web files.</p>
+            <div id="numbersList"></div>
+          </div>
+        </section>
+
+        <!-- TAB: TEAM -->
+        <section id="tab-team" hidden>
+          <div class="panel-card" style="max-width:640px;">
+            <h3>Team</h3>
+            <div id="teamList"></div>
+          </div>
+        </section>
+
+        <!-- TAB: AUDIT LOG -->
+        <section id="tab-audit" hidden>
+          <div class="page-hd">
+            <div class="page-hd-left">
+              <h2>Audit log</h2>
+              <span class="sub-line">Recent actions performed in your account.</span>
+            </div>
+          </div>
+          <div class="table-card">
+            <table class="falcon-table">
+              <thead>
+                <tr>
+                  <th>TIME</th>
+                  <th>ACTION</th>
+                  <th>DETAIL</th>
+                </tr>
+              </thead>
+              <tbody id="auditTableBody"></tbody>
+            </table>
+          </div>
+        </section>
+      </main>
+    </div>
+
+    <div id="toast" class="toast" hidden></div>
+
+    <script>
+      const $ = (s, root = document) => root.querySelector(s);
+      const $$ = (s, root = document) => Array.from(root.querySelectorAll(s));
+
+      const state = {
+        user: null,
+        accounts: [],
+        paymentMethods: [],
+        archives: [],
+        auditLogs: [],
+        tab: "dashboard",
+        stageFilter: "all",
+        search: "",
+        archiveSearch: "",
+        billingSearch: "",
+        groupBy: "none",
+        editingName: null,
+        selectedFiles: [],
+        es: null,
+      };
+
+      const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+
+      let toastTimer = null;
+      function showToast(msg) {
+        const el = $("#toast");
+        el.textContent = msg;
+        el.hidden = false;
+        clearTimeout(toastTimer);
+        toastTimer = setTimeout(() => { el.hidden = true; }, 3000);
+      }
+
+      async function api(method, url, body) {
+        const opts = { method, credentials: "same-origin", headers: { "x-ivac-panel": "1" } };
+        if (body instanceof FormData) {
+          opts.body = body;
+        } else if (body !== undefined) {
+          opts.headers["content-type"] = "application/json";
+          opts.body = JSON.stringify(body);
+        }
+        const res = await fetch(url, opts);
+        const data = await res.json().catch(() => ({ ok: false, error: `HTTP ${res.status}` }));
+        if (!res.ok || data.ok === false) throw new Error(data.error || `HTTP ${res.status}`);
+        return data;
+      }
+
+      function copyText(text) {
+        if (!text) return;
+        navigator.clipboard?.writeText(String(text)).then(() => showToast("Copied to clipboard")).catch(() => {});
+      }
+
+      function fmtTime(isoOrMs) {
+        if (!isoOrMs) return "—";
+        const d = new Date(isoOrMs);
+        if (Number.isNaN(d.getTime())) return "—";
+        return d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+      }
+
+      function fmtDateTime(isoOrMs) {
+        if (!isoOrMs) return "—";
+        const d = new Date(isoOrMs);
+        if (Number.isNaN(d.getTime())) return "—";
+        return d.toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
+      }
+
+      function stageInfo(a) {
+        if (a.needsOtp) return { label: "Verifying OTP", cls: "b-amber", dot: "dot-amber" };
+        if (a.paymentUrl || a.state === "payment") return { label: "Pay link created", cls: "b-green", dot: "dot-green" };
+        if (a.state === "done") return { label: "Completed", cls: "b-green", dot: "dot-green" };
+        if (a.active || a.state === "running" || a.state === "starting") return { label: a.page?.label || "Signing in", cls: "b-blue", dot: "dot-blue" };
+        if (a.queued) return { label: "Queued", cls: "b-amber", dot: "dot-amber" };
+        if (a.exitCode !== null && a.exitCode !== undefined && a.exitCode !== 0) return { label: "Failed", cls: "b-red", dot: "dot-red" };
+        return { label: "Waiting", cls: "b-gray", dot: "dot-gray" };
+      }
+
+      // ==================== LANGUAGE TOGGLE ON LOGIN ====================
+      const LANG_TEXT = {
+        en: {
+          title: "Welcome back",
+          sub: "Sign in with your Falcon account's phone number and password.",
+          user: "Phone number",
+          pass: "Password",
+          btn: "Sign In",
+          foot: 'No account yet? <span>Contact the admin</span>',
+        },
+        bn: {
+          title: "স্বাগতম",
+          sub: "আপনার Falcon অ্যাকাউন্টের ফোন নম্বর ও পাসওয়ার্ড দিয়ে লগইন করুন।",
+          user: "ফোন নম্বর / ইউজারনেম",
+          pass: "পাসওয়ার্ড",
+          btn: "লগইন করুন",
+          foot: 'অ্যাকাউন্ট নেই? <span>অ্যাডমিনের সাথে যোগাযোগ করুন</span>',
+        },
+      };
+      function setLoginLang(lang) {
+        const t = LANG_TEXT[lang] || LANG_TEXT.en;
+        $("#langEn").classList.toggle("active", lang === "en");
+        $("#langBn").classList.toggle("active", lang === "bn");
+        $("#signinTitle").textContent = t.title;
+        $("#signinSub").textContent = t.sub;
+        $("#lblUser").textContent = t.user;
+        $("#lblPass").textContent = t.pass;
+        $("#signinBtn").textContent = t.btn;
+        $("#signinFoot").innerHTML = t.foot;
+      }
+      $("#langEn").onclick = () => setLoginLang("en");
+      $("#langBn").onclick = () => setLoginLang("bn");
+      $("#toggleLoginPass").onclick = () => {
+        const inp = $("#loginPassword");
+        inp.type = inp.type === "password" ? "text" : "password";
+      };
+
+      // ==================== NAVIGATION ====================
+      function switchTab(tab) {
+        state.tab = tab;
+        $$(".sb-item").forEach((b) => b.classList.toggle("active", b.dataset.tab === tab));
+        $$("main.workspace > section").forEach((s) => { s.hidden = s.id !== `tab-${tab}`; });
+        renderCurrentTab();
+      }
+      $$(".sb-item").forEach((b) => { b.onclick = () => switchTab(b.dataset.tab); });
+
+      // ==================== RENDERING ====================
+      function renderAll() {
+        if (!state.user) return;
+        const uname = state.user.username || "User";
+        $("#sbAvatarLetter").textContent = uname.charAt(0).toUpperCase();
+        $("#sbUserName").textContent = uname;
+        renderCurrentTab();
+      }
+
+      function renderCurrentTab() {
+        if (state.tab === "dashboard") renderDashboard();
+        else if (state.tab === "archive") renderArchive();
+        else if (state.tab === "payment") renderPayment();
+        else if (state.tab === "billing") renderBilling();
+        else if (state.tab === "pdf-edit") renderPdfEdit();
+        else if (state.tab === "sms") renderSms();
+        else if (state.tab === "numbers") renderNumbers();
+        else if (state.tab === "team") renderTeam();
+        else if (state.tab === "audit") renderAudit();
+      }
+
+      function renderDashboard() {
+        const all = state.accounts || [];
+        const totalPdfs = all.reduce((n, a) => n + (a.docs?.length || 0), 0);
+        const loginCount = all.filter((a) => a.active || a.state === "running" || a.state === "starting" || a.needsOtp).length;
+        const prepCount = all.length - loginCount;
+
+        $("#filesSummaryPill").textContent = `${all.length} files · ${totalPdfs} PDFs ⌄`;
+        $("#cntAll").textContent = all.length;
+        $("#cntLogin").textContent = loginCount;
+        $("#cntPrepare").textContent = prepCount;
+
+        const q = state.search.trim().toLowerCase();
+        let filtered = all.filter((a) => {
+          if (state.stageFilter === "running" && !(a.active || a.state === "running" || a.state === "starting" || a.needsOtp)) return false;
+          if (state.stageFilter === "idle" && (a.active || a.state === "running" || a.state === "starting" || a.needsOtp)) return false;
+          if (q) {
+            const hay = `${a.name} ${a.contact} ${(a.docs || []).join(" ")} ${a.detail || ""}`.toLowerCase();
+            if (!hay.includes(q)) return false;
+          }
+          return true;
+        });
+
+        const tbody = $("#dashTableBody");
+        if (!filtered.length) {
+          tbody.innerHTML = `<tr><td colspan="7" style="text-align:center;padding:34px;color:var(--muted);">No web files found. Click <b>+ Add file</b> in the sidebar to upload a profile.</td></tr>`;
+          $("#dashTableFoot").textContent = `0 files · end of list`;
+          return;
+        }
+
+        tbody.innerHTML = filtered.map((a, idx) => {
+          const st = stageInfo(a);
+          const docs = a.docs || [];
+          const docsHtml = docs.length
+            ? docs.map((d) => `
+                <div class="app-row">
+                  <span class="status-dot dot-green"></span>
+                  <span class="mono">${esc(d)}</span>
+                  <button type="button" class="copy-btn" data-copy="${esc(d)}" title="Copy">❐</button>
+                </div>
+              `).join("")
+            : `<span class="sub-line">No PDFs</span>`;
+
+          const otpHtml = a.needsOtp
+            ? `<div class="otp-inline">
+                <input type="text" maxlength="8" placeholder="Enter OTP" data-otp-input="${esc(a.name)}" />
+                <button type="button" class="btn-xs primary" data-otp-send="${esc(a.name)}">Submit OTP</button>
+              </div>`
+            : "";
+
+          const payHtml = a.paymentUrl
+            ? `<a href="${esc(a.paymentUrl)}" target="_blank" rel="noopener" class="badge b-green" style="text-decoration:none;">Pay link ↗</a>
+               <div class="sub-line"><button type="button" class="copy-btn" data-copy="${esc(a.paymentUrl)}">Copy URL</button></div>`
+            : `<div style="color:var(--muted);">No URL</div>
+               <div class="sub-line"><a href="#payment" data-go-payment="1" style="color:var(--indigo);text-decoration:none;font-weight:600;">set account</a></div>`;
+
+          return `
+            <tr>
+              <td class="cell-num">${idx + 1}</td>
+              <td>
+                <div>
+                  <span class="status-dot ${st.dot}"></span>
+                  <strong class="mono">${esc(a.contact || a.name)}</strong>
+                  <button type="button" class="copy-btn" data-copy="${esc(a.contact || a.name)}" title="Copy">❐</button>
+                </div>
+                <div class="sub-line">${esc(a.name)} · ${docs.length} PDF(s)</div>
+              </td>
+              <td>
+                <div style="font-weight:600;">IVAC</div>
+                <div class="sub-line">Tourist</div>
+              </td>
+              <td>${docsHtml}</td>
+              <td>
+                <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                  <span class="badge ${st.cls}">${esc(st.label)}</span>
+                  ${a.startedAt ? `<span class="sub-line">${esc(fmtTime(a.startedAt))}</span>` : ""}
+                </div>
+                <div class="sub-line">${esc(a.detail || a.step || "Waiting in queue")}</div>
+                ${a.lastSms?.otp ? `<div class="sub-line mono">OTP: ${esc(a.lastSms.otp)}</div>` : ""}
+                ${otpHtml}
+              </td>
+              <td>${payHtml}</td>
+              <td style="text-align:right;white-space:nowrap;">
+                <button type="button" class="btn-xs" data-edit="${esc(a.name)}" title="Edit / Replace PDFs">Edit</button>
+                <button type="button" class="btn-xs danger" data-del="${esc(a.name)}" title="Delete & Archive">🗑</button>
+              </td>
+            </tr>
+          `;
+        }).join("");
+
+        $("#dashTableFoot").textContent = `${filtered.length} files · end of list`;
+
+        tbody.querySelectorAll("[data-copy]").forEach((b) => { b.onclick = () => copyText(b.dataset.copy); });
+        tbody.querySelectorAll("[data-go-payment]").forEach((a) => { a.onclick = (e) => { e.preventDefault(); switchTab("payment"); }; });
+        tbody.querySelectorAll("[data-edit]").forEach((b) => { b.onclick = () => startEditAccount(b.dataset.edit); });
+        tbody.querySelectorAll("[data-del]").forEach((b) => { b.onclick = () => deleteAccount(b.dataset.del); });
+        tbody.querySelectorAll("[data-otp-send]").forEach((b) => {
+          b.onclick = async () => {
+            const name = b.dataset.otpSend;
+            const inp = tbody.querySelector(`[data-otp-input="${CSS.escape(name)}"]`);
+            const code = String(inp?.value || "").trim();
+            if (!code) return showToast("Enter the OTP code first.");
+            try {
+              await api("POST", `/api/user/accounts/${encodeURIComponent(name)}/otp`, { code });
+              showToast("OTP submitted.");
+              await refreshState();
+            } catch (err) {
+              showToast(err.message);
+            }
+          };
+        });
+      }
+
+      function renderArchive() {
+        const list = state.archives || [];
+        const q = state.archiveSearch.trim().toLowerCase();
+        const filtered = q ? list.filter((x) => `${x.name} ${x.contact} ${(x.docs || []).join(" ")}`.toLowerCase().includes(q)) : list;
+        $("#archiveCountBadge").textContent = `${list.length} archived`;
+        const tbody = $("#archiveTableBody");
+        if (!filtered.length) {
+          tbody.innerHTML = `<tr><td colspan="7" style="text-align:center;padding:30px;color:var(--muted);">No archived web files yet.</td></tr>`;
+          return;
+        }
+        tbody.innerHTML = filtered.map((x, idx) => `
+          <tr>
+            <td class="cell-num">${idx + 1}</td>
+            <td><div style="font-weight:600;">IVAC</div><div class="sub-line">TOURIST</div></td>
+            <td><div class="mono">${esc(x.contact || x.name)}</div><div class="sub-line">${esc(x.name)}</div></td>
+            <td><span class="badge ${x.paymentUrl ? "b-amber" : "b-gray"}">${esc(x.paymentUrl ? "Pay link created" : (x.state || "Waiting"))}</span></td>
+            <td class="sub-line">${esc((x.docs || []).join(", ") || "—")}</td>
+            <td>${x.paymentUrl ? `<a href="${esc(x.paymentUrl)}" target="_blank" class="badge b-indigo" style="text-decoration:none;">Invoice</a>` : "—"}</td>
+            <td class="sub-line">${esc(fmtDateTime(x.archivedAt))}</td>
+          </tr>
+        `).join("");
+      }
+
+      function renderPayment() {
+        const list = state.paymentMethods || [];
+        $("#pmListTitle").textContent = `Payment Methods (${list.length})`;
+        const box = $("#pmList");
+        if (!list.length) {
+          box.innerHTML = `<div style="padding:20px;text-align:center;color:var(--muted);border:1px dashed var(--line);border-radius:9px;">No payment methods added yet.</div>`;
+          return;
+        }
+        box.innerHTML = list.map((m) => `
+          <div class="pm-item">
             <div>
-              <h3 class="profile-title">${esc(p.name)}</h3>
-              <div class="profile-meta">Mobile: ${esc(p.contact || "")} • ${(p.docs || []).length} PDF(s)</div>
+              <div style="display:flex;align-items:center;gap:6px;">
+                <strong>${esc(m.provider)}</strong>
+                <span class="badge b-gray" style="font-size:10px;">${esc(m.type)}</span>
+              </div>
+              <div class="mono" style="font-size:13px;margin-top:2px;">${esc(m.accountNumber)}</div>
+              <div class="sub-line">
+                PIN: <span class="mono" data-pin-val="${esc(m.id)}">••••</span>
+                <button type="button" class="copy-btn" data-toggle-pin="${esc(m.id)}" data-real-pin="${esc(m.pin)}">👁</button>
+              </div>
+              <div class="sub-line">used ${m.usedCount || 0} times</div>
             </div>
-            <span class="status-pill ${esc(state)}">${esc(label)}</span>
+            <div style="display:flex;align-items:center;gap:10px;">
+              <span class="sub-line">${m.active ? "Active" : "Inactive"}</span>
+              <button type="button" class="switch ${m.active ? "on" : ""}" data-pm-toggle="${esc(m.id)}" data-active="${m.active ? "1" : "0"}" aria-label="Toggle active"></button>
+              <button type="button" class="btn-xs danger" data-pm-del="${esc(m.id)}">🗑</button>
+            </div>
           </div>
-          <div class="status-detail"><b>Current Status:</b> ${stepLine}</div>
-          <div class="docs-row">${docsHtml || '<span class="hint">No PDFs</span>'}</div>
-          ${otpHtml}
-          ${payHtml}
-          <div class="card-actions">
-            <button type="button" class="sm editBtn" data-name="${esc(p.name)}" ${p.active ? "disabled" : ""}>Update Files</button>
-            <button type="button" class="sm danger deleteBtn" data-name="${esc(p.name)}" ${p.active ? "disabled" : ""}>Delete</button>
-          </div>
-        </article>`;
-    }).join("");
+        `).join("");
 
-    container.querySelectorAll(".editBtn").forEach((b) => {
-      b.onclick = () => startEdit(b.dataset.name);
-    });
-    container.querySelectorAll(".deleteBtn").forEach((b) => {
-      b.onclick = async () => {
-        const name = b.dataset.name;
-        if (!confirm(`Delete profile "${name}" and its uploaded PDFs?`)) return;
+        box.querySelectorAll("[data-toggle-pin]").forEach((b) => {
+          b.onclick = () => {
+            const span = box.querySelector(`[data-pin-val="${CSS.escape(b.dataset.togglePin)}"]`);
+            span.textContent = span.textContent === "••••" ? b.dataset.realPin : "••••";
+          };
+        });
+        box.querySelectorAll("[data-pm-toggle]").forEach((b) => {
+          b.onclick = async () => {
+            try {
+              await api("PATCH", `/api/user/payment-methods/${encodeURIComponent(b.dataset.pmToggle)}`, { active: b.dataset.active !== "1" });
+              await refreshState();
+            } catch (err) { showToast(err.message); }
+          };
+        });
+        box.querySelectorAll("[data-pm-del]").forEach((b) => {
+          b.onclick = async () => {
+            try {
+              await api("DELETE", `/api/user/payment-methods/${encodeURIComponent(b.dataset.pmDel)}`);
+              await refreshState();
+            } catch (err) { showToast(err.message); }
+          };
+        });
+      }
+
+      function renderBilling() {
+        const done = (state.accounts || []).filter((a) => a.paymentUrl || a.state === "done");
+        const q = state.billingSearch.trim().toLowerCase();
+        const filtered = q ? done.filter((a) => `${a.name} ${a.contact}`.toLowerCase().includes(q)) : done;
+        $("#billingDoneCount").textContent = `${done.length} done file`;
+        const tbody = $("#billingTableBody");
+        if (!filtered.length) {
+          tbody.innerHTML = `<tr><td colspan="7" style="text-align:center;padding:30px;color:var(--muted);">No completed bookings yet.</td></tr>`;
+          return;
+        }
+        tbody.innerHTML = filtered.map((a) => `
+          <tr>
+            <td>${esc(fmtDateTime(a.startedAt || Date.now()))}</td>
+            <td class="mono">${esc(a.contact || a.name)}</td>
+            <td><div>IVAC</div><div class="sub-line">Tourist</div></td>
+            <td>${(a.docs || []).length || 1}</td>
+            <td>${esc(state.user?.username || "User")}</td>
+            <td>—</td>
+            <td>${a.paymentUrl ? `<a href="${esc(a.paymentUrl)}" target="_blank" class="btn-xs" style="text-decoration:none;">Invoice ↗</a>` : "—"}</td>
+          </tr>
+        `).join("");
+      }
+
+      function renderPdfEdit() {
+        const box = $("#pdfEditList");
+        const all = state.accounts || [];
+        if (!all.length) {
+          box.innerHTML = `<div class="sub-line">No web files yet. Add a web file first.</div>`;
+          return;
+        }
+        box.innerHTML = all.map((a) => `
+          <div class="pm-item">
+            <div>
+              <strong>${esc(a.contact || a.name)}</strong>
+              <div class="sub-line">${esc((a.docs || []).join(", ") || "No PDFs")}</div>
+            </div>
+            <button type="button" class="btn-xs primary" data-edit-pdf="${esc(a.name)}">Replace PDFs</button>
+          </div>
+        `).join("");
+        box.querySelectorAll("[data-edit-pdf]").forEach((b) => { b.onclick = () => startEditAccount(b.dataset.editPdf); });
+      }
+
+      function renderSms() {
+        const rows = (state.accounts || []).filter((a) => a.lastSms?.otp || a.needsOtp);
+        const tbody = $("#smsTableBody");
+        if (!rows.length) {
+          tbody.innerHTML = `<tr><td colspan="4" style="text-align:center;padding:30px;color:var(--muted);">No SMS OTP activity yet.</td></tr>`;
+          return;
+        }
+        tbody.innerHTML = rows.map((a) => `
+          <tr>
+            <td class="mono">${esc(a.contact || a.name)}</td>
+            <td class="mono"><strong>${esc(a.lastSms?.otp || "Waiting...")}</strong></td>
+            <td><span class="badge ${a.needsOtp ? "b-amber" : "b-green"}">${esc(a.otpStatus || (a.needsOtp ? "Waiting for OTP" : "Received"))}</span></td>
+            <td class="sub-line">${esc(fmtDateTime(a.lastSms?.receivedAt))}</td>
+          </tr>
+        `).join("");
+      }
+
+      function renderNumbers() {
+        const all = state.accounts || [];
+        const box = $("#numbersList");
+        if (!all.length) {
+          box.innerHTML = `<div class="sub-line">No numbers added yet.</div>`;
+          return;
+        }
+        box.innerHTML = all.map((a) => `
+          <div class="pm-item">
+            <div>
+              <div class="mono"><strong>${esc(a.contact || a.name)}</strong></div>
+              <div class="sub-line">Profile: ${esc(a.name)}</div>
+            </div>
+            <span class="badge ${stageInfo(a).cls}">${esc(stageInfo(a).label)}</span>
+          </div>
+        `).join("");
+      }
+
+      function renderTeam() {
+        $("#teamList").innerHTML = `
+          <div class="pm-item">
+            <div>
+              <strong>${esc(state.user?.username || "User")}</strong>
+              <div class="sub-line">Role: Portal User · ${(state.accounts || []).length} active web file(s)</div>
+            </div>
+            <span class="badge b-green">Active</span>
+          </div>
+        `;
+      }
+
+      function renderAudit() {
+        const logs = state.auditLogs || [];
+        const tbody = $("#auditTableBody");
+        if (!logs.length) {
+          tbody.innerHTML = `<tr><td colspan="3" style="text-align:center;padding:30px;color:var(--muted);">No audit logs recorded yet.</td></tr>`;
+          return;
+        }
+        tbody.innerHTML = logs.map((l) => `
+          <tr>
+            <td class="sub-line">${esc(fmtDateTime(l.at))}</td>
+            <td><strong>${esc(l.action)}</strong></td>
+            <td class="mono sub-line">${esc(l.detail || "—")}</td>
+          </tr>
+        `).join("");
+      }
+
+      // ==================== ADD / EDIT / DELETE ACCOUNT ====================
+      function renderSelectedFiles() {
+        const box = $("#afFileChips");
+        box.innerHTML = state.selectedFiles.map((f, i) => `
+          <div class="file-chip">
+            <span class="mono">${esc(f.name)} (${Math.max(1, Math.round(f.size / 1024))} KB)</span>
+            <button type="button" class="btn-xs danger" data-rm-file="${i}">Remove</button>
+          </div>
+        `).join("");
+        box.querySelectorAll("[data-rm-file]").forEach((b) => {
+          b.onclick = () => {
+            state.selectedFiles.splice(Number(b.dataset.rmFile), 1);
+            renderSelectedFiles();
+          };
+        });
+      }
+
+      function addPickedFiles(fileList) {
+        for (const f of Array.from(fileList || [])) {
+          if (state.selectedFiles.length >= 4) {
+            showToast("Maximum 4 PDFs allowed.");
+            break;
+          }
+          state.selectedFiles.push(f);
+        }
+        renderSelectedFiles();
+      }
+
+      $("#browsePdfBtn").onclick = (e) => { e.stopPropagation(); $("#afFiles").click(); };
+      $("#pdfDropzone").onclick = () => $("#afFiles").click();
+      $("#afFiles").onchange = (e) => { addPickedFiles(e.target.files); e.target.value = ""; };
+      $("#pdfDropzone").ondragover = (e) => { e.preventDefault(); $("#pdfDropzone").classList.add("dragover"); };
+      $("#pdfDropzone").ondragleave = () => $("#pdfDropzone").classList.remove("dragover");
+      $("#pdfDropzone").ondrop = (e) => {
+        e.preventDefault();
+        $("#pdfDropzone").classList.remove("dragover");
+        addPickedFiles(e.dataTransfer?.files);
+      };
+
+      function startEditAccount(name) {
+        const acct = (state.accounts || []).find((a) => a.name === name);
+        state.editingName = name;
+        state.selectedFiles = [];
+        renderSelectedFiles();
+        $("#addFileTitle").textContent = `Update web file (${name})`;
+        $("#afPhone").value = acct?.contact || name;
+        $("#afPass").value = "";
+        $("#afPass").required = false;
+        $("#afCancelEdit").hidden = false;
+        $("#afSubmitBtn").textContent = "Save changes";
+        switchTab("add-file");
+      }
+
+      function resetAddForm() {
+        state.editingName = null;
+        state.selectedFiles = [];
+        $("#addFileForm").reset();
+        $("#addFileTitle").textContent = "Add web file";
+        $("#afPass").required = true;
+        $("#afCancelEdit").hidden = true;
+        $("#afSubmitBtn").textContent = "Submit web file";
+        $("#afError").hidden = true;
+        renderSelectedFiles();
+      }
+      $("#afCancelEdit").onclick = resetAddForm;
+
+      $("#addFileForm").onsubmit = async (e) => {
+        e.preventDefault();
+        $("#afError").hidden = true;
+        const phone = $("#afPhone").value.trim();
+        const pass = $("#afPass").value;
+        const form = new FormData();
+        form.append("name", state.editingName || phone);
+        form.append("contactNumber", phone);
+        if (pass) form.append("password", pass);
+        for (const f of state.selectedFiles) form.append("files", f);
+
+        try {
+          if (state.editingName) {
+            await api("PUT", `/api/user/accounts/${encodeURIComponent(state.editingName)}`, form);
+            showToast("Web file updated.");
+          } else {
+            await api("POST", "/api/user/accounts", form);
+            showToast("Web file submitted.");
+          }
+          resetAddForm();
+          await refreshState();
+          switchTab("dashboard");
+        } catch (err) {
+          $("#afError").textContent = err.message;
+          $("#afError").hidden = false;
+        }
+      };
+
+      async function deleteAccount(name) {
+        if (!confirm(`Archive and remove "${name}" from dashboard?`)) return;
         try {
           await api("DELETE", `/api/user/accounts/${encodeURIComponent(name)}`);
-          profiles.delete(name);
-          renderProfiles();
-          toast(`Deleted ${name}`, "ok");
+          showToast("Moved to Archive.");
+          await refreshState();
         } catch (err) {
-          toast(err.message, "err");
+          showToast(err.message);
         }
-      };
-    });
-    container.querySelectorAll(".otpSubmitBtn").forEach((b) => {
-      b.onclick = async () => {
-        const box = b.closest(".otp-panel");
-        const name = box.dataset.otpFor;
-        const code = box.querySelector(".otpInput").value.trim();
-        if (!code) return toast("Enter the OTP code.", "err");
-        try {
-          await api("POST", `/api/user/accounts/${encodeURIComponent(name)}/otp`, { code });
-          toast(`OTP sent for ${name}`, "ok");
-        } catch (err) {
-          toast(err.message, "err");
-        }
-      };
-    });
-    container.querySelectorAll(".copyPayBtn").forEach((b) => {
-      b.onclick = () => {
-        navigator.clipboard.writeText(b.dataset.url);
-        b.textContent = "Copied!";
-        setTimeout(() => { b.textContent = "Copy Link"; }, 2000);
-      };
-    });
-  }
-
-  function connectEvents() {
-    if (sse) sse.close();
-    sse = new EventSource("/api/user/events");
-    sse.onopen = () => {
-      $("#connDot").classList.add("on");
-      $("#connText").textContent = "Live Updates On";
-    };
-    sse.onerror = () => {
-      $("#connDot").classList.remove("on");
-      $("#connText").textContent = "Reconnecting…";
-    };
-    sse.onmessage = (evt) => {
-      try {
-        const msg = JSON.parse(evt.data);
-        if (msg.type === "account" && msg.account) {
-          profiles.set(msg.account.name, msg.account);
-          renderProfiles();
-        } else if (msg.type === "account-deleted" && msg.name) {
-          profiles.delete(msg.name);
-          renderProfiles();
-        }
-      } catch {}
-    };
-  }
-
-  async function loadUserState() {
-    const state = await api("GET", "/api/user/state");
-    currentUser = state.user;
-    $("#sidebarUsername").textContent = `@${currentUser.username}`;
-    profiles.clear();
-    for (const acc of (state.accounts || [])) profiles.set(acc.name, acc);
-    $("#loginView").hidden = true;
-    $("#appView").hidden = false;
-    renderProfiles();
-    connectEvents();
-  }
-
-  $("#loginForm").onsubmit = async (e) => {
-    e.preventDefault();
-    $("#loginError").hidden = true;
-    $("#loginSubmitBtn").disabled = true;
-    try {
-      await api("POST", "/api/user/login", {
-        username: $("#loginUsername").value.trim(),
-        password: $("#loginPassword").value,
-      });
-      await loadUserState();
-    } catch (err) {
-      $("#loginError").textContent = err.message;
-      $("#loginError").hidden = false;
-    } finally {
-      $("#loginSubmitBtn").disabled = false;
-    }
-  };
-
-  $("#logoutBtn").onclick = async () => {
-    await api("POST", "/api/user/logout").catch(() => {});
-    if (sse) sse.close();
-    currentUser = null;
-    profiles.clear();
-    $("#appView").hidden = true;
-    $("#loginView").hidden = false;
-  };
-
-  document.querySelectorAll(".nav-btn").forEach((btn) => {
-    btn.onclick = () => {
-      if (btn.dataset.tab === "add" && !editingName) resetForm();
-      showTab(btn.dataset.tab);
-    };
-  });
-  $("#goToAddBtn").onclick = () => { resetForm(); showTab("add"); };
-  $("#cancelFormBtn").onclick = () => { resetForm(); showTab("profiles"); };
-  $("#resetFormBtn").onclick = resetForm;
-
-  $("#profileForm").onsubmit = async (e) => {
-    e.preventDefault();
-    $("#formError").hidden = true;
-    $("#saveProfileBtn").disabled = true;
-    try {
-      const form = new FormData();
-      const name = $("#profName").value.trim();
-      form.append("name", name);
-      form.append("contactNumber", $("#profNumber").value.trim());
-      if ($("#profPassword").value) form.append("password", $("#profPassword").value);
-      const slots = [
-        $("#pdf1").files[0],
-        $("#pdf2").files[0],
-        $("#pdf3").files[0],
-        $("#pdf4").files[0],
-      ];
-      for (const file of slots) {
-        if (file) form.append("files", file);
       }
-      const method = editingName ? "PUT" : "POST";
-      const url = editingName ? `/api/user/accounts/${encodeURIComponent(editingName)}` : "/api/user/accounts";
-      const res = await api(method, url, form);
-      if (res.account) profiles.set(res.account.name, res.account);
-      toast(editingName ? `Updated ${res.account?.name || name}` : `Uploaded ${res.account?.name || name}`, "ok");
-      resetForm();
-      showTab("profiles");
-      renderProfiles();
-    } catch (err) {
-      $("#formError").textContent = err.message;
-      $("#formError").hidden = false;
-    } finally {
-      $("#saveProfileBtn").disabled = false;
-    }
-  };
 
-  // Boot: check if already logged in
-  loadUserState().catch(() => {
-    $("#loginView").hidden = false;
-    $("#appView").hidden = true;
-  });
-})();
-</script>
-</body>
+      // ==================== PAYMENT METHOD FORM ====================
+      $("#addPaymentForm").onsubmit = async (e) => {
+        e.preventDefault();
+        try {
+          await api("POST", "/api/user/payment-methods", {
+            type: $("#pmType").value,
+            provider: $("#pmProvider").value,
+            accountNumber: $("#pmNumber").value,
+            pin: $("#pmPin").value,
+          });
+          $("#addPaymentForm").reset();
+          showToast("Payment method added.");
+          await refreshState();
+        } catch (err) {
+          showToast(err.message);
+        }
+      };
+
+      // ==================== FILTERS & SEARCH ====================
+      $("#dashSearch").oninput = (e) => { state.search = e.target.value; renderDashboard(); };
+      $("#archiveSearch").oninput = (e) => { state.archiveSearch = e.target.value; renderArchive(); };
+      $("#billingSearch").oninput = (e) => { state.billingSearch = e.target.value; renderBilling(); };
+      $$(".filter-stage").forEach((b) => {
+        b.onclick = () => {
+          state.stageFilter = b.dataset.filter;
+          $$(".filter-stage").forEach((x) => x.classList.toggle("active", x === b));
+          renderDashboard();
+        };
+      });
+      document.addEventListener("keydown", (e) => {
+        if (e.key === "/" && state.user && state.tab === "dashboard" && document.activeElement?.tagName !== "INPUT") {
+          e.preventDefault();
+          $("#dashSearch").focus();
+        }
+      });
+
+      // ==================== AUTH & SSE ====================
+      async function refreshState() {
+        const res = await api("GET", "/api/user/state");
+        state.user = res.user;
+        state.accounts = res.accounts || [];
+        state.paymentMethods = res.paymentMethods || [];
+        state.archives = res.archives || [];
+        state.auditLogs = res.auditLogs || [];
+        $("#loginView").hidden = true;
+        $("#appShell").hidden = false;
+        renderAll();
+      }
+
+      function connectEvents() {
+        if (state.es) state.es.close();
+        state.es = new EventSource("/api/user/events");
+        state.es.onmessage = (ev) => {
+          try {
+            const msg = JSON.parse(ev.data);
+            if (msg.type === "account" && msg.account) {
+              const i = state.accounts.findIndex((a) => a.name === msg.account.name);
+              if (i >= 0) state.accounts[i] = msg.account;
+              else state.accounts.push(msg.account);
+              renderAll();
+            } else if (msg.type === "account-deleted" && msg.name) {
+              state.accounts = state.accounts.filter((a) => a.name !== msg.name);
+              renderAll();
+            }
+          } catch {}
+        };
+      }
+
+      $("#loginForm").onsubmit = async (e) => {
+        e.preventDefault();
+        $("#loginError").hidden = true;
+        try {
+          await api("POST", "/api/user/login", {
+            username: $("#loginUsername").value.trim(),
+            password: $("#loginPassword").value,
+          });
+          await refreshState();
+          connectEvents();
+        } catch (err) {
+          $("#loginError").textContent = err.message;
+          $("#loginError").hidden = false;
+        }
+      };
+
+      $("#logoutBtn").onclick = async () => {
+        await api("POST", "/api/user/logout", {}).catch(() => {});
+        if (state.es) { state.es.close(); state.es = null; }
+        state.user = null;
+        state.accounts = [];
+        $("#appShell").hidden = true;
+        $("#loginView").hidden = false;
+      };
+
+      (async () => {
+        try {
+          await refreshState();
+          connectEvents();
+        } catch {
+          $("#loginView").hidden = false;
+          $("#appShell").hidden = true;
+        }
+      })();
+    </script>
+  </body>
 </html>

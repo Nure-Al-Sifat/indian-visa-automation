@@ -84,6 +84,9 @@ export class PortalUserStore {
       sessionSecret: process.env.IVAC_SESSION_SECRET || randomBytes(32).toString("hex"),
       users: {},
       accountOwners: {},
+      paymentMethods: {},
+      archives: {},
+      auditLogs: {},
     };
     this.loaded = false;
   }
@@ -102,6 +105,10 @@ export class PortalUserStore {
           users: parsed.users && typeof parsed.users === "object" ? parsed.users : {},
           accountOwners:
             parsed.accountOwners && typeof parsed.accountOwners === "object" ? parsed.accountOwners : {},
+          paymentMethods:
+            parsed.paymentMethods && typeof parsed.paymentMethods === "object" ? parsed.paymentMethods : {},
+          archives: parsed.archives && typeof parsed.archives === "object" ? parsed.archives : {},
+          auditLogs: parsed.auditLogs && typeof parsed.auditLogs === "object" ? parsed.auditLogs : {},
         };
       }
     } catch (error) {
@@ -213,5 +220,89 @@ export class PortalUserStore {
       delete this.data.accountOwners[accountName];
       await this.save();
     }
+  }
+
+  listPaymentMethods(username) {
+    const list = this.data.paymentMethods?.[username];
+    return Array.isArray(list) ? list : [];
+  }
+
+  async addPaymentMethod(username, { type = "MFS", provider = "Rocket", accountNumber, pin }) {
+    const cleanNum = String(accountNumber ?? "").trim();
+    const cleanPin = String(pin ?? "").trim();
+    if (!cleanNum) throw new Error("Account number is required.");
+    if (!cleanPin) throw new Error("PIN is required.");
+    this.data.paymentMethods ||= {};
+    this.data.paymentMethods[username] ||= [];
+    const entry = {
+      id: randomBytes(6).toString("hex"),
+      type: String(type || "MFS"),
+      provider: String(provider || "Rocket"),
+      accountNumber: cleanNum,
+      pin: cleanPin,
+      active: false,
+      usedCount: 0,
+      createdAt: new Date().toISOString(),
+    };
+    this.data.paymentMethods[username].unshift(entry);
+    await this.save();
+    return entry;
+  }
+
+  async togglePaymentMethod(username, id, active) {
+    const list = this.listPaymentMethods(username);
+    const item = list.find((m) => m.id === id);
+    if (!item) throw new Error("Payment method not found.");
+    item.active = active !== undefined ? Boolean(active) : !item.active;
+    await this.save();
+    return item;
+  }
+
+  async deletePaymentMethod(username, id) {
+    const list = this.listPaymentMethods(username);
+    const idx = list.findIndex((m) => m.id === id);
+    if (idx === -1) throw new Error("Payment method not found.");
+    list.splice(idx, 1);
+    await this.save();
+  }
+
+  listArchives(username) {
+    const list = this.data.archives?.[username];
+    return Array.isArray(list) ? list : [];
+  }
+
+  async addArchive(username, entry) {
+    if (!username || !entry) return;
+    this.data.archives ||= {};
+    this.data.archives[username] ||= [];
+    this.data.archives[username].unshift({
+      ...entry,
+      archivedAt: new Date().toISOString(),
+    });
+    if (this.data.archives[username].length > 200) {
+      this.data.archives[username].length = 200;
+    }
+    await this.save();
+  }
+
+  listAuditLogs(username) {
+    const list = this.data.auditLogs?.[username];
+    return Array.isArray(list) ? list : [];
+  }
+
+  async addAuditLog(username, action, detail = "") {
+    if (!username) return;
+    this.data.auditLogs ||= {};
+    this.data.auditLogs[username] ||= [];
+    this.data.auditLogs[username].unshift({
+      id: randomBytes(4).toString("hex"),
+      action,
+      detail,
+      at: new Date().toISOString(),
+    });
+    if (this.data.auditLogs[username].length > 100) {
+      this.data.auditLogs[username].length = 100;
+    }
+    await this.save();
   }
 }

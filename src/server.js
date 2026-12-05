@@ -1006,14 +1006,19 @@ function toUserAccountView(view) {
   if (!view) return null;
   return {
     name: view.name,
+    owner: view.owner || null,
     contact: view.contact,
     docs: view.docs || [],
     state: view.state,
     active: view.active,
     queued: view.queued,
+    page: view.page || null,
     step: view.step,
     detail: view.detail,
+    startedAt: view.startedAt || null,
     needsOtp: view.needsOtp,
+    otpStatus: view.otpStatus || "",
+    lastSms: view.lastSms ? { otp: view.lastSms.otp || null, receivedAt: view.lastSms.receivedAt || null } : null,
     paymentUrl: view.paymentUrl || null,
     exitCode: view.exitCode,
   };
@@ -1661,7 +1666,14 @@ async function handle(req, res) {
     const { named } = await loadNamedAccounts();
     const ownedNames = Object.keys(named).filter((name) => portalUsers.getAccountOwner(name) === user.username);
     const accounts = await Promise.all(ownedNames.map((name) => accountView(name).then(toUserAccountView)));
-    return sendJson(res, 200, { ok: true, user, accounts });
+    return sendJson(res, 200, {
+      ok: true,
+      user,
+      accounts,
+      paymentMethods: portalUsers.listPaymentMethods(user.username),
+      archives: portalUsers.listArchives(user.username),
+      auditLogs: portalUsers.listAuditLogs(user.username),
+    });
   }
   if (req.method === "GET" && url.pathname === "/api/user/events") {
     const user = getAuthenticatedUser(req);
@@ -1812,9 +1824,43 @@ async function handle(req, res) {
       const result = await saveAccount(form);
       if (!result.ok) return sendJson(res, 400, result);
       await portalUsers.setAccountOwner(result.account.name, user.username);
+      await portalUsers.addAuditLog(user.username, "Added web file", result.account.name);
       const fullView = await accountView(result.account.name);
       broadcast({ type: "account", account: fullView });
       return sendJson(res, 200, { ok: true, account: toUserAccountView(fullView) });
+    }
+    if (url.pathname === "/api/user/payment-methods") {
+      if (req.method === "POST") {
+        const body = await readJsonBody(req);
+        try {
+          const method = await portalUsers.addPaymentMethod(user.username, body);
+          await portalUsers.addAuditLog(user.username, "Added payment method", `${method.provider} ${method.accountNumber}`);
+          return sendJson(res, 200, { ok: true, method });
+        } catch (error) {
+          return sendJson(res, 400, { ok: false, error: error.message });
+        }
+      }
+    }
+    if (parts[0] === "api" && parts[1] === "user" && parts[2] === "payment-methods" && parts[3]) {
+      const id = parts[3];
+      if (req.method === "PATCH") {
+        const body = await readJsonBody(req);
+        try {
+          const method = await portalUsers.togglePaymentMethod(user.username, id, body.active);
+          return sendJson(res, 200, { ok: true, method });
+        } catch (error) {
+          return sendJson(res, 404, { ok: false, error: error.message });
+        }
+      }
+      if (req.method === "DELETE") {
+        try {
+          await portalUsers.deletePaymentMethod(user.username, id);
+          await portalUsers.addAuditLog(user.username, "Deleted payment method", id);
+          return sendJson(res, 200, { ok: true });
+        } catch (error) {
+          return sendJson(res, 404, { ok: false, error: error.message });
+        }
+      }
     }
     if (parts[0] === "api" && parts[1] === "user" && parts[2] === "accounts" && parts[3]) {
       const name = parts[3];
@@ -1827,9 +1873,25 @@ async function handle(req, res) {
         const form = await readFormBody(req);
         form.set("name", name);
         const result = await saveAccount(form);
+        if (result.ok) {
+          await portalUsers.addAuditLog(user.username, "Updated web file", name);
+        }
         return sendJson(res, result.ok ? 200 : 400, result.ok ? { ok: true, account: toUserAccountView(result.account) } : result);
       }
       if (req.method === "DELETE" && !action) {
+        const snap = await accountView(name).catch(() => null);
+        if (snap) {
+          await portalUsers.addArchive(user.username, {
+            name: snap.name,
+            contact: snap.contact,
+            docs: snap.docs || [],
+            state: snap.state,
+            step: snap.step,
+            detail: snap.detail,
+            paymentUrl: snap.paymentUrl || null,
+          });
+        }
+        await portalUsers.addAuditLog(user.username, "Archived web file", name);
         return sendJson(res, 200, await removeAccount(name));
       }
       if (req.method === "POST" && action === "otp") {
